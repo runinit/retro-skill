@@ -169,8 +169,9 @@ inferential findings the pre-pass cannot catch — in **both** classes below.
   a risk present in this session is no finding.
 - **Brief gap (B24):** a subagent's brief lacked a path, constraint, stop
   condition, result format or scope that the caller held. Judge it from the
-  subagent's transcript (clarifying turns, searches for known files, work
-  outside the scope), and route it to whatever wrote the brief. File it instead
+  subagent's transcript, under T3 Code its child thread
+  (`t3code-transcript.py --children`): clarifying turns, searches for known
+  files, work outside the scope. Route it to whatever wrote the brief. File it instead
   of B13 for the subagent's search, and instead of B3 for a brief template that
   lacks a field. For a dispatched subagent whose transcript is missing, write one line:
   `B24 not assessable: <agent> — <missing transcript>`.

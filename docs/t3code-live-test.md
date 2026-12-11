@@ -49,15 +49,30 @@ gated run leaves them out and names them as skipped.
 ## Item types
 
 Read as conversation: `user_message`, `assistant_message`,
-`command_execution`, `dynamic_tool`, `web_search`, `file_change`. Skipped:
-`reasoning` (model thinking, not what the thread said) and every type the
-adapter does not know, among them `file_search`, `checkpoint`, `handoff`,
+`command_execution`, `dynamic_tool`, `web_search`, `file_change`. Read as
+`system` events, seen by a reader and counted by no tool signal: `subagent`
+(a child run, with its child thread, title, status, driver, origin and brief)
+and `error` (a failed provider call, with its class, code and message).
+Skipped: `reasoning` (model thinking, not what the thread said) and every type
+the adapter does not know, among them `file_search`, `checkpoint`, `handoff`,
 `system_notice`, `notification`, `thread_created` and `secret_request`.
 
-Two skipped types carry evidence a review can miss, a known coverage gap:
-`subagent` names a child thread (`childThreadId`) whose work is not read, and
-`error` records a failed provider call (`status: failed`, `title: Provider
-error`) that no signal sees.
+A `subagent` item is not a tool call: in the database on 2026-12-11, 5,123 of
+5,928 were started by T3's `delegate_task` and 805 by the provider itself, and
+a thread that delegated through T3 shows one `delegate_task` call per child
+(9 and 9, 8 and 8 in the threads checked), so counting the item as a call
+would count each delegation twice. A child is a T3 thread of its own:
+`--children` lists them, and the 9 children of one checked thread all had
+activity to read. One of them had failed; its own thread's `error` item named
+the cause (`provider.free-limit`, a usage limit), which the adapter had
+dropped before.
+
+A reply that quotes earlier text is a `user_message` holding a
+`t3-citation://` link: the quote and the user's own words (`comment`) sit in
+its query string. 372 user messages in the database on 2026-12-11 had one,
+and a thread whose only message was a quote reply was refused by `--match`
+with the words the user had typed. The adapter now renders the quote as `>`
+lines followed by the comment, and matches only the comment.
 
 ## Per-provider coverage
 

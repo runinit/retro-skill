@@ -392,7 +392,7 @@ def normalize_events(
             text = _extract_human_text(row.get("content"))
             is_meta = not bool(text)
             if not is_meta:
-                human_seen.append(text)
+                human_seen.append(_t3code()._typed_text(row.get("content")))
             events.append(
                 {
                     "type": "user",

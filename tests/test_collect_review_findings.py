@@ -3393,8 +3393,8 @@ class SubagentTranscriptTest(unittest.TestCase):
         self.assertTrue(refs[0]["context"].startswith(agent.resolve().as_uri()))
 
     def test_a_converted_transcript_at_a_fixed_path_has_no_subagents(self):
-        # workflow.md writes a Codex conversion to /tmp/retro-codex-session.jsonl;
-        # a subagents/ directory beside it is nobody's session.
+        # A converted transcript is not named by a session id (workflow.md
+        # uses mktemp); a subagents/ directory beside it is nobody's session.
         main, _ = self._session()
         fixed = main.with_name("retro-codex-session.jsonl")
         main.rename(fixed)

@@ -110,6 +110,24 @@ for a non-Claude source, and the full set (omit `--signals`) for a Claude Code
 transcript. On a repeat review in one session, add `--scan-since <time of the
 previous review>` to both scripts.
 
+**Child threads (T3).** A T3 thread's subagents run in threads of their own,
+not in its transcript; the transcript shows each as a `subagent` system event,
+and both scripts list them in `child_threads_not_read`. List them with
+`--children`, then convert and pre-pass each child that `has_activity`, exactly
+as the main thread (Step 2, then this step), and repeat for its own children:
+
+```bash
+uv run "${CLAUDE_SKILL_DIR}/scripts/t3code-transcript.py" \
+  --db ~/.t3/userdata/statev2.sqlite --thread "$THREAD" --children
+```
+
+A child's `prompt` is the brief it started from, which B24 (brief gap) compares
+with what the child did. A child whose status is `failed`, `interrupted` or
+`cancelled` did not finish its work: say so, with the cause its own thread
+records (a `provider_error` event names a usage limit or a provider failure).
+A `provider_error` event in any thread is evidence for the LLM phases; no tool
+signal counts it.
+
 Then continue with the LLM phases: read the pre-pass JSON before scanning the
 transcript yourself (Phase 2 of `commands/retro.md`), discover skills
 (`find-org-skills.py`, which selects the T3 host by `T3CODE_THREAD_ID`), and
@@ -127,7 +145,8 @@ Return a short report and nothing else:
   destination with one line of Why.
 - **Coverage:** the signals that ran and those skipped for lack of host
   evidence (Step 3), tool calls the adapter could not render, child
-  transcripts not read, and `UNRESOLVED`/`NOT READ` forge lines. A gap is
+  transcripts and T3 child threads not read (with the reason: no activity in
+  T3, refused, left out), and `UNRESOLVED`/`NOT READ` forge lines. A gap is
   reported as unknown, never as clean.
 
 ## Host invocation

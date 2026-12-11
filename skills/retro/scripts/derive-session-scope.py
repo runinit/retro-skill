@@ -2267,8 +2267,8 @@ def subagent_transcripts(transcript: Path) -> list[Path]:
     Resolved first: a symlink to the session file names the real directory.
 
     Only a session file named by its UUID has subagents: a converted transcript
-    at a fixed path (`/tmp/retro-codex-session.jsonl`) must not pick up a
-    `subagents/` directory somebody else created beside it."""
+    (a `mktemp` file, or any other name) must not pick up a `subagents/`
+    directory somebody else created beside it."""
     session = transcript.resolve()
     if not SESSION_ID_RE.fullmatch(session.stem):
         return []
@@ -2341,9 +2341,45 @@ def scan_transcripts(
     return merged
 
 
+def transcript_contents(transcript: Path) -> list[str]:
+    """The child threads a converted T3 transcript names, after checking that
+    the file is a transcript at all.
+
+    A file with events but no message envelope - a native Codex rollout, a
+    format no adapter knows - holds no scope; reading it as an
+    empty one would report a session that touched nothing, so it is refused
+    (`ValueError`). An empty file is an empty session. Only the main transcript
+    is checked: one subagent file with nothing in it must not fail the session.
+
+    T3 records each child run as a `subagent` note (`t3code-transcript.py`).
+    A child is a T3 thread of its own and is not in this file, so its ids are
+    returned to be named as not read, never counted as covered."""
+    seen = recognized = 0
+    child_threads: list[str] = []
+    for event in iter_events(transcript):
+        seen += 1
+        # Every reader here takes its text from `message`; a native rollout
+        # (`payload`) or an unknown format carries none.
+        if isinstance(event.get("message"), dict):
+            recognized += 1
+        child = event.get("retro_child")
+        if event.get("subtype") == "subagent" and isinstance(child, dict):
+            child_id = child.get("child_thread_id")
+            if isinstance(child_id, str) and child_id not in child_threads:
+                child_threads.append(child_id)
+    if seen and not recognized:
+        raise ValueError(
+            f"{transcript.name} holds no message envelope this script"
+            " can read (a native rollout or an unknown format); convert it with"
+            " its transcript adapter first"
+        )
+    return child_threads
+
+
 def collect(transcript: Path, gitlab_host: str = "") -> dict[str, Any]:
     """The scope of the session `transcript` belongs to: its own events and
     every subagent's (`session_transcripts`)."""
+    child_threads = transcript_contents(transcript)
     transcripts = session_transcripts(transcript)
     commands: list[tuple[str, str | None]] = []
     file_paths: set[str] = set()
@@ -2370,6 +2406,9 @@ def collect(transcript: Path, gitlab_host: str = "") -> dict[str, Any]:
         # transcript first, so "no repository" and "the transcript that named
         # it was not read" stay apart. Masked like the collector's.
         "transcripts": [mask(str(p)) for p in transcripts],
+        # Child threads a T3 transcript names but does not contain: their
+        # scope is not in this result until each is converted and read.
+        "child_threads_not_read": child_threads,
         "repositories": sorted(roots),
         "days": sorted(days),
         "forge_slugs": sorted(forges),
@@ -2448,6 +2487,12 @@ def render_text(scope: dict[str, Any]) -> str:
             )
     transcripts = scope["transcripts"]
     line = f"transcripts read: 1 main + {len(transcripts) - 1} subagent"
+    children = scope.get("child_threads_not_read") or []
+    if children:
+        line += (
+            f"; {len(children)} child thread(s) not read"
+            " (t3code-transcript.py --children lists them)"
+        )
     if len(transcripts) > 1:
         line += " (--output-format json lists them)"
     lines += [

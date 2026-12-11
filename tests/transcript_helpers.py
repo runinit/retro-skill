@@ -33,11 +33,13 @@ def read_jsonl(path: Path) -> list[dict]:
 
 
 def blocks(lines: list[str], kind: str) -> list[dict]:
-    """The content blocks of one kind in rendered JSONL lines."""
+    """The content blocks of one kind in rendered JSONL lines.
+
+    A `system` event (a T3 child or provider-error note) has no message."""
     return [
         block
         for line in lines
-        for block in json.loads(line)["message"]["content"]
+        for block in json.loads(line).get("message", {}).get("content", [])
         if block["type"] == kind
     ]
 

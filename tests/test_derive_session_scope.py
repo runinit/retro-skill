@@ -452,6 +452,31 @@ class MalformedTranscriptTest(unittest.TestCase):
         self.assertIn("2026-09-25", out.stdout)
 
 
+class UnrecognisedFormatTest(unittest.TestCase):
+    """A file of events with no message envelope is no empty session."""
+
+    def run_scope(self, text: str) -> subprocess.CompletedProcess:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "s.jsonl"
+            path.write_text(text, encoding="utf-8")
+            return subprocess.run(
+                [sys.executable, str(SCRIPT), "--transcript-file", str(path)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+
+    def test_a_native_codex_rollout_is_refused(self) -> None:
+        row = {"type": "response_item", "payload": {"type": "message"}}
+        out = self.run_scope(json.dumps(row) + "\n")
+        self.assertEqual(out.returncode, 2)
+        self.assertIn("no message envelope", out.stderr)
+        self.assertNotIn("Complete where the transcripts are", out.stdout)
+
+    def test_an_empty_file_is_an_empty_session(self) -> None:
+        self.assertEqual(self.run_scope("").returncode, 0)
+
+
 class SlashBranchWorktreeTest(unittest.TestCase):
     """A-F8 (repo_root half): the worktree of a branch `fix/x` lives in
     `<project>/fix/x`; removing it leaves the empty `fix/` behind, and the

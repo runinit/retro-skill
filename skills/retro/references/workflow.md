@@ -371,9 +371,13 @@ rollout, whose user messages repeat the main session's:
 ```bash
 TOKEN='an exact phrase the user typed'
 TF=""
+# A private, unique file, removed on exit: the conversion can hold secrets, and
+# a fixed /tmp name is shared with every other run and user on the machine.
+OUT=$(mktemp "${TMPDIR:-/tmp}/retro-codex.XXXXXX.jsonl")
+trap 'rm -f "$OUT"' EXIT
 for f in $(find ~/.codex/sessions -name 'rollout-*.jsonl' -printf '%T@ %p\n' | sort -rn | cut -d' ' -f2); do
-  if uv run "${CLAUDE_SKILL_DIR}/scripts/codex-transcript.py" --transcript-file "$f" --match "$TOKEN" > /tmp/retro-codex-session.jsonl 2>/dev/null; then
-    TF=/tmp/retro-codex-session.jsonl
+  if uv run "${CLAUDE_SKILL_DIR}/scripts/codex-transcript.py" --transcript-file "$f" --match "$TOKEN" > "$OUT" 2>/dev/null; then
+    TF=$OUT
     break
   fi
 done
@@ -388,12 +392,16 @@ On Windows, with PowerShell 7:
 $skillDir = 'C:\path\to\retro\skills\retro'
 $transcript = 'C:\Users\you\.codex\sessions\YYYY\MM\DD\rollout-....jsonl'
 $token = 'an exact phrase the user typed'
-$normalized = Join-Path $env:TEMP 'retro-codex-session.jsonl'
+$normalized = Join-Path $env:TEMP ("retro-codex-" + [guid]::NewGuid().ToString('N') + '.jsonl')
 $env:PYTHONUTF8 = '1'
-uv run "$skillDir\scripts\codex-transcript.py" --transcript-file $transcript --match $token |
-  Set-Content -LiteralPath $normalized -Encoding utf8NoBOM
-uv run "$skillDir\scripts\detect-mechanical.py" --transcript-file $normalized --output-format json
-uv run "$skillDir\scripts\collect-review-findings.py" --transcript-file $normalized --output-format json
+try {
+  uv run "$skillDir\scripts\codex-transcript.py" --transcript-file $transcript --match $token |
+    Set-Content -LiteralPath $normalized -Encoding utf8NoBOM
+  uv run "$skillDir\scripts\detect-mechanical.py" --transcript-file $normalized --output-format json
+  uv run "$skillDir\scripts\collect-review-findings.py" --transcript-file $normalized --output-format json
+} finally {
+  Remove-Item -LiteralPath $normalized -ErrorAction SilentlyContinue
+}
 ```
 
 The command above uses PowerShell 7's `utf8NoBOM` encoding. `uv run` selects

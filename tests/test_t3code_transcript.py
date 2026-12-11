@@ -211,6 +211,191 @@ class RefusalTest(unittest.TestCase):
             adapter.render(fixture(), "expected 3, received 4")
 
 
+#: Shaped like the real items measured in docs/t3code-live-test.md (T3
+#: v0.1.16-nightly.20261211.6055); titles, ids and prose replaced.
+CHILD = {
+    "type": "subagent",
+    "threadId": "thread-1",
+    "runId": "run-1",
+    "id": "item-sub-1",
+    "ordinal": 50,
+    "childThreadId": "thread:delegated-task:slice-1",
+    "title": "Slice 1: contracts",
+    "status": "running",
+    "driver": "opencode",
+    "origin": "app_owned",
+    "prompt": "Act as the implementation sub-agent for this task.",
+}
+PROVIDER_ERROR = {
+    "type": "error",
+    "threadId": "thread-1",
+    "runId": "run-1",
+    "id": "item-err-1",
+    "ordinal": 60,
+    "status": "failed",
+    "title": "Provider error",
+    "failure": {
+        "class": "provider_error",
+        "code": "provider.free-limit",
+        "message": "Free usage limit reached.",
+        "retryable": None,
+    },
+}
+
+
+#: A reply quoting an earlier message, as T3 stores it (link shape of a real
+#: message, v0.1.16-nightly.20261211.6055; ids and text replaced).
+CITATION_REPLY = {
+    "type": "user_message",
+    "threadId": "thread-1",
+    "runId": "run-1",
+    "id": "item-quote-1",
+    "ordinal": 80,
+    "createdBy": "user",
+    "text": (
+        "[Assistant quote](t3-citation://v1/env-1/thread-1/message%3Amsg-1"
+        "?text=Gaps+found+along+the+way%2C+not+fixed%0A%0AThe+Codex+section"
+        "&start=3447&end=4045&prefix=the+adapters.+&suffix=+Should+I"
+        "&comment=plan+and+fix)"
+    ),
+}
+
+
+class CitationReplyTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.rows = [*fixture(), CITATION_REPLY]
+
+    def test_the_reply_reads_as_quote_then_comment(self) -> None:
+        events = [json.loads(line) for line in adapter.render(self.rows)]
+        (reply,) = [e for e in events if e.get("uuid") == "item-quote-1"]
+        self.assertEqual(
+            reply["message"]["content"][0]["text"],
+            "> Gaps found along the way, not fixed\n>\n> The Codex section"
+            "\n\nplan and fix",
+        )
+
+    def test_match_reads_the_comment_not_the_quoted_assistant_text(self) -> None:
+        self.assertTrue(adapter.render(self.rows, "plan and fix"))
+        with self.assertRaisesRegex(ValueError, "no human user message"):
+            adapter.render(self.rows, "Gaps found along the way")
+
+    def test_text_around_a_citation_is_kept(self) -> None:
+        raw = f"Before. {CITATION_REPLY['text']} After."
+        self.assertEqual(adapter._typed_text(raw), "Before. plan and fix After.")
+
+
+class ChildAndErrorTest(unittest.TestCase):
+    def setUp(self) -> None:
+        finished = dict(CHILD, id="item-sub-2", ordinal=70, status="failed")
+        self.rows = [*fixture(), CHILD, PROVIDER_ERROR, finished]
+        self.events = [json.loads(line) for line in adapter.render(self.rows)]
+
+    def notes(self, subtype: str) -> list[dict]:
+        return [e for e in self.events if e.get("subtype") == subtype]
+
+    def test_children_and_errors_are_system_events_not_calls(self) -> None:
+        plain = [json.loads(line) for line in adapter.render(fixture())]
+        self.assertEqual(
+            blocks(adapter.render(self.rows), "tool_use"),
+            blocks(adapter.render(fixture()), "tool_use"),
+        )
+        self.assertEqual(len(self.events), len(plain) + 3)
+        (error,) = self.notes("provider_error")
+        self.assertEqual(error["type"], "system")
+        self.assertIn("provider.free-limit", error["content"])
+        self.assertEqual(error["retro_failure"]["message"], "Free usage limit reached.")
+
+    def test_a_child_that_did_not_finish_is_an_error_level_note(self) -> None:
+        running, failed = self.notes("subagent")
+        self.assertEqual((running["level"], failed["level"]), ("info", "error"))
+        self.assertEqual(failed["retro_child"]["prompt"], CHILD["prompt"])
+        self.assertIn("thread:delegated-task:slice-1", failed["content"])
+
+    def test_detector_counts_the_same_calls_with_notes(self) -> None:
+        self.assertEqual(
+            detect(adapter.render(self.rows))["tool_uses"],
+            detect(adapter.render(fixture()))["tool_uses"],
+        )
+
+    def test_children_lists_each_child_once_with_its_latest_status(self) -> None:
+        (child,) = adapter.children(self.rows)
+        self.assertEqual(child["child_thread_id"], "thread:delegated-task:slice-1")
+        self.assertEqual(child["status"], "failed")
+
+    def test_notes_alone_are_no_conversation(self) -> None:
+        with self.assertRaisesRegex(ValueError, "no T3 Code activity"):
+            adapter.render([CHILD, PROVIDER_ERROR])
+
+    def test_cli_children_marks_activity_from_the_database(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            db = make_db(Path(directory) / "state.sqlite")
+            connection = sqlite3.connect(db)
+            connection.execute(
+                "insert into orchestration_v2_projection_turn_items values (?,?,?)",
+                ("thread-1", 50, json.dumps(CHILD)),
+            )
+            connection.commit()
+            connection.close()
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT),
+                    "--db",
+                    str(db),
+                    "--thread",
+                    "thread-1",
+                    "--children",
+                ],
+                capture_output=True,
+                check=False,
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        (child,) = json.loads(result.stdout)
+        self.assertEqual(child["title"], "Slice 1: contracts")
+        self.assertFalse(child["has_activity"])
+
+    def test_scope_and_collector_name_the_unread_children(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            session = Path(directory) / "session.jsonl"
+            session.write_text(
+                "\n".join(adapter.render(self.rows)) + "\n", encoding="utf-8"
+            )
+            scope = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPTS / "derive-session-scope.py"),
+                    "--transcript-file",
+                    str(session),
+                    "--output-format",
+                    "json",
+                ],
+                capture_output=True,
+                check=False,
+            )
+            collector = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPTS / "collect-review-findings.py"),
+                    "--transcript-file",
+                    str(session),
+                    "--output-format",
+                    "json",
+                ],
+                capture_output=True,
+                check=False,
+            )
+        self.assertEqual(scope.returncode, 0, scope.stderr)
+        self.assertEqual(
+            json.loads(scope.stdout)["child_threads_not_read"],
+            ["thread:delegated-task:slice-1"],
+        )
+        report = json.loads(collector.stdout)
+        self.assertEqual(
+            report["child_threads_not_read"], ["thread:delegated-task:slice-1"]
+        )
+        self.assertFalse(report["complete"])
+
+
 class CommandLineTest(unittest.TestCase):
     def run_cli(self, *args: str) -> subprocess.CompletedProcess:
         return subprocess.run(

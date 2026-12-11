@@ -49,6 +49,24 @@ rollout id, an opencode ``ses_`` id, an Antigravity brain id, a Pi session
 file. A fallback to the native transcript follows these ids, so it reads the
 same thread and never another session that happens to hold the phrase.
 
+CHILDREN AND PROVIDER ERRORS. A ``subagent`` item records a child run: its
+child thread (``childThreadId``), title, status, driver and whether T3 or the
+provider started it (``origin``). An ``error`` item records a failed provider
+call, such as a usage limit (``failure``: class, code, message). Neither is a
+tool call - most subagents already appear as the ``delegate_task`` call that
+started them, and counting the item too would count each delegation twice -
+so both become ``system`` events (``subtype`` ``subagent`` or
+``provider_error``) that a reader sees and no tool signal counts.
+``--children`` lists the child threads as JSON; each is a T3 thread itself,
+read with ``--thread <child_thread_id>`` like the main one.
+
+QUOTE REPLIES. A reply that quotes earlier text is stored as a
+``t3-citation://`` link whose query holds the quote (``text``) and the words
+the user typed (``comment``). The rendered message shows the quote as ``>``
+lines followed by the comment; ``--match`` and the human-text check read only
+the typed words, so a phrase the assistant wrote and the user quoted is not
+taken for the user's.
+
 REFUSALS. Exit 2 when the file holds no T3 activity, when ``--match`` does not
 occur in a human message, or when tool calls were seen and none rendered.
 No input file is modified; the database is opened read-only.
@@ -63,6 +81,7 @@ import re
 import shlex
 import sqlite3
 import sys
+import urllib.parse
 from pathlib import Path
 from typing import Any
 
@@ -94,6 +113,10 @@ T3_ITEM_TYPES = frozenset(
 )
 #: Types read for detection but not rendered as conversation.
 T3_SKIP_TYPES = frozenset({"reasoning"})
+#: Types that are not conversation but are evidence: rendered as `system` events.
+T3_NOTE_TYPES = frozenset({"subagent", "error"})
+#: Child statuses that mean the child did not finish its work.
+CHILD_UNFINISHED = frozenset({"failed", "interrupted", "cancelled", "canceled"})
 #: Statuses that mean the call failed.
 ERROR_STATUSES = frozenset({"failed", "error", "cancelled", "canceled"})
 #: Tool names that map onto Claude's vocabulary by meaning.
@@ -131,7 +154,7 @@ def is_t3_rows(rows: list[dict[str, Any]]) -> bool:
             if "step_index" in row:
                 # Antigravity ACP rows; its own adapter reads them.
                 return False
-            if kind in T3_ITEM_TYPES or kind in T3_SKIP_TYPES:
+            if kind in T3_ITEM_TYPES or kind in T3_SKIP_TYPES or kind in T3_NOTE_TYPES:
                 if isinstance(row.get("runId"), str) or "threadId" in row:
                     has_t3 = True
                 continue
@@ -166,8 +189,26 @@ def _enclosed(text: str, start_tag: str, end_tag: str) -> str | None:
     return text[start:end].strip()
 
 
-def _human_text(raw: Any) -> str:
-    """The user's own words, without the wrapper instructions or metadata.
+#: A reply that quotes an earlier message: ``[label](t3-citation://v1/...?text=
+#: <quoted passage>&comment=<what the user wrote>&...)``. Negated classes only,
+#: so the match stays linear.
+T3_CITATION = re.compile(r"\[[^\]\n]*\]\((t3-citation://[^)\s]*)\)")
+
+
+def _citation(link: str) -> tuple[str, str]:
+    """The quoted passage and the user's comment of one citation link."""
+    query = urllib.parse.parse_qs(urllib.parse.urlsplit(link).query)
+    return query.get("text", [""])[0].strip(), query.get("comment", [""])[0].strip()
+
+
+def _quote_and_comment(match: re.Match[str]) -> str:
+    quote, comment = _citation(match.group(1))
+    quoted = "\n".join(f"> {line}" if line else ">" for line in quote.splitlines())
+    return "\n\n".join(part for part in (quoted, comment) if part)
+
+
+def _unwrapped(raw: Any) -> str:
+    """The message without the wrapper instructions or metadata.
 
     T3 and Antigravity wrap the message in ``<USER_REQUEST>``, sometimes with a
     nested ``<user_request>``; a message without its end tag is read whole.
@@ -181,6 +222,20 @@ def _human_text(raw: Any) -> str:
     text = outer if outer is not None else raw
     text = text.split("<ADDITIONAL_METADATA>", 1)[0]
     return text.strip()
+
+
+def _human_text(raw: Any) -> str:
+    """The user's message as a reader sees it: a citation link becomes the
+    quoted passage (``>`` lines) followed by the user's comment on it."""
+    return T3_CITATION.sub(_quote_and_comment, _unwrapped(raw)).strip()
+
+
+def _typed_text(raw: Any) -> str:
+    """Only what the user typed: a citation contributes its comment, never the
+    quoted passage, which is the assistant's text. ``--match`` reads this."""
+    return T3_CITATION.sub(
+        lambda match: _citation(match.group(1))[1], _unwrapped(raw)
+    ).strip()
 
 
 def _command(text: Any) -> str:
@@ -297,6 +352,68 @@ def _tool_use(item: dict[str, Any]) -> dict[str, Any] | None:
         "name": name,
         "input": tool_input,
     }
+
+
+def _child(item: dict[str, Any]) -> dict[str, Any]:
+    """What a ``subagent`` item says about its child run."""
+    return {
+        "child_thread_id": item.get("childThreadId"),
+        "title": item.get("title"),
+        "status": item.get("status"),
+        "driver": item.get("driver"),
+        "origin": item.get("origin"),
+        # The brief the child started from (B24 compares it with the child).
+        "prompt": item.get("prompt"),
+    }
+
+
+def _note(item: dict[str, Any]) -> dict[str, Any]:
+    """A ``subagent`` or ``error`` item as a ``system`` event."""
+    event: dict[str, Any] = {
+        "type": "system",
+        "timestamp": _timestamp(item),
+        "uuid": item.get("id"),
+        "isMeta": True,
+    }
+    if item.get("type") == "subagent":
+        child = _child(item)
+        status = str(child["status"] or "unknown")
+        event["subtype"] = "subagent"
+        event["level"] = "error" if status.lower() in CHILD_UNFINISHED else "info"
+        event["content"] = (
+            f"Subagent {status}: {child['title'] or 'untitled'}"
+            f" ({child['driver'] or 'unknown driver'},"
+            f" child thread {child['child_thread_id'] or 'unknown'})"
+        )
+        event["retro_child"] = child
+        return event
+    raw_failure = item.get("failure")
+    failure: dict[str, Any] = raw_failure if isinstance(raw_failure, dict) else {}
+    event["subtype"] = "provider_error"
+    event["level"] = "error"
+    event["content"] = (
+        f"Provider error {failure.get('code') or failure.get('class') or ''}:"
+        f" {failure.get('message') or item.get('title') or 'no message'}"
+    ).replace("  ", " ")
+    event["retro_failure"] = {
+        key: failure.get(key)
+        for key in ("class", "code", "message", "retryable", "resetAt")
+        if key in failure
+    }
+    return event
+
+
+def children(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The child runs a thread's ``subagent`` items name, first seen first."""
+    seen: dict[str, dict[str, Any]] = {}
+    for item in _ordered([row for row in rows if isinstance(row, dict)]):
+        if item.get("type") != "subagent":
+            continue
+        child = _child(item)
+        key = child["child_thread_id"] or item.get("id") or str(len(seen))
+        # A later item for the same child carries its newer status.
+        seen[key] = {**seen.get(key, {}), **child}
+    return list(seen.values())
 
 
 def _timestamp(item: dict[str, Any]) -> Any:
@@ -417,7 +534,7 @@ def normalize_events(
                 item.get("createdBy") not in (None, "user") or not text
             )
             if role == "user" and not is_meta and text:
-                human_seen.append(text)
+                human_seen.append(_typed_text(raw))
             message: dict[str, Any] = {
                 "role": role,
                 "content": [{"type": "text", "text": text}] if text else [],
@@ -436,6 +553,9 @@ def normalize_events(
             continue
 
         if kind in T3_SKIP_TYPES:
+            continue
+        if kind in T3_NOTE_TYPES:
+            events.append(_note(item))
             continue
 
         use = _tool_use(item)
@@ -476,7 +596,8 @@ def normalize_events(
             }
         )
 
-    if not events:
+    if not any(event["type"] in ("user", "assistant") for event in events):
+        # Child and error notes alone are no conversation to review.
         raise ValueError("no T3 Code activity found")
     if calls_seen and not rendered_calls:
         raise ValueError(f"{calls_seen} tool calls, none rendered")
@@ -563,6 +684,26 @@ def native_refs(db: Path, thread: str) -> list[dict[str, Any]]:
     return refs
 
 
+def thread_children(db: Path, thread: str) -> list[dict[str, Any]]:
+    """A thread's child runs, each marked by whether T3 holds its activity."""
+    listed = children(_rows_from_db(db, thread))
+    connection = _connect(db)
+    try:
+        for child in listed:
+            child_id = child["child_thread_id"]
+            child["has_activity"] = bool(
+                child_id
+                and connection.execute(
+                    "select 1 from orchestration_v2_projection_turn_items"
+                    " where thread_id = ? limit 1",
+                    (child_id,),
+                ).fetchone()
+            )
+    finally:
+        connection.close()
+    return listed
+
+
 def _rows_from_db(db: Path, thread: str | None) -> list[dict[str, Any]]:
     """Turn items of one thread, read-only, from T3's state database."""
     if not thread:
@@ -603,6 +744,11 @@ def main() -> None:
         action="store_true",
         help="print the thread's provider sessions and native ids, with --db",
     )
+    parser.add_argument(
+        "--children",
+        action="store_true",
+        help="print the child threads the thread's subagent items name",
+    )
     args = parser.parse_args()
     if args.transcript_file is None and args.db is None:
         parser.error("give --transcript-file or --db")
@@ -614,6 +760,18 @@ def main() -> None:
         except (OSError, ValueError, sqlite3.Error) as error:
             parser.exit(2, f"t3code-transcript: {error}\n")
         print(json.dumps(refs, indent=2))
+        return
+    if args.children:
+        try:
+            if args.db is not None:
+                if not args.thread:
+                    parser.error("--children with --db needs --thread")
+                listed = thread_children(args.db, args.thread)
+            else:
+                listed = children(read_rows(args.transcript_file, None, None))
+        except (OSError, ValueError, sqlite3.Error) as error:
+            parser.exit(2, f"t3code-transcript: {error}\n")
+        print(json.dumps(listed, indent=2, ensure_ascii=False))
         return
     try:
         rows = read_rows(args.transcript_file, args.db, args.thread)
