@@ -355,6 +355,10 @@ exists to prevent. The two guards are separate on purpose: an empty candidate
 list means the path or host is wrong, an empty `$TF` means the token is; the
 remedies differ and one message for both sends you fixing the wrong one.
 
+### Antigravity ACP transcript
+
+Antigravity ACP hosts write step-indexed records (`USER_INPUT`, `PLANNER_RESPONSE`, `GENERIC`, `CHECKPOINT`, `SYSTEM_MESSAGE`) under `<brain>/<session-id>/.system_generated/logs/transcript.jsonl` (with overflow fields in sibling `transcript_full.jsonl`). `detect-mechanical.py`, `collect-review-findings.py` (via `derive-session-scope.py`), and `collect-session-metrics.py` auto-detect Antigravity ACP files and normalize them via `scripts/antigravity-transcript.py`; `--transcript-file <transcript.jsonl>` works directly, and `uv run "${CLAUDE_SKILL_DIR}/scripts/antigravity-transcript.py" --transcript-file <transcript.jsonl> [--match "<token>"]` emits the normalized Claude-shaped JSONL explicitly.
+
 ### Codex rollout
 
 Codex CLI stores rollouts under `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`.

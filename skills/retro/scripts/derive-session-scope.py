@@ -459,6 +459,11 @@ def iter_events(path: Path):
             if _is_request_log(event):
                 continue
             raw_events.append(event)
+    antigravity = _load_sibling("antigravity-transcript.py")
+    if antigravity.is_antigravity_rows(raw_events):
+        for event in antigravity.normalize_events(raw_events, source_path=resolved):
+            yield fill_nested_result(event)
+        return
     t3code = _load_sibling("t3code-transcript.py")
     if t3code.is_t3_rows(raw_events):
         for event in t3code.normalize_events(raw_events, source_path=resolved):

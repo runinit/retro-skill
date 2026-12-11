@@ -371,6 +371,11 @@ def load_jsonl(path: Path) -> list[dict[str, Any]]:
             if _is_request_log(ev):
                 ev = {}
             events.append(fill_nested_result(ev))
+    if _antigravity_adapter().is_antigravity_rows(events):
+        return [
+            fill_nested_result(ev)
+            for ev in _antigravity_adapter().normalize_events(events, source_path=path)
+        ]
     if _t3code_adapter().is_t3_rows(events):
         return [
             fill_nested_result(ev)
@@ -713,6 +718,12 @@ def _use_fields(i: int, msg: dict, block: dict) -> _PendingUse:
 #: format, and becomes the `Patch` call that adapter renders.
 CURSOR_TOOL_NAMES = {"Shell": "Bash", "StrReplace": "Edit", "ApplyPatch": "Patch"}
 CURSOR_FILE_TOOLS = ("Read", "Edit", "Write")
+
+
+@functools.cache
+def _antigravity_adapter():
+    """antigravity-transcript.py, loaded once for Antigravity ACP transcripts."""
+    return _load_sibling("antigravity-transcript.py")
 
 
 @functools.cache
