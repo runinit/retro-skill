@@ -83,6 +83,26 @@ lines followed by the comment, and matches only the comment.
 | Claude Code, opencode | strong | yes | yes | when recorded | the native transcript keeps more; read it through `--native-refs` |
 | Pi, Muse | strong | what T3 records | what T3 records | when recorded | no native reader yet; the T3 item is the transcript |
 
+### Pi and Muse: is a native reader needed?
+
+Measured 2026-12-11 against the native stores on this machine
+(`~/.pi/agent/sessions/`, 1367 session files; `~/.local/share/muse/sessions/`,
+`session.jsonl` per session). ADR-011 says a reader is added only when the T3
+feed is measured to lose evidence a review needs.
+
+One Pi thread was read both ways (T3 `0bccc65c…`, native
+`01a14b95…`): T3 rendered the same 5 user messages and 96 shell calls as the
+native file (plus the MCP calls), with tool output intact. The native file has
+two block types T3 does not render: `thinking` (71 blocks in that session) and
+`image` (3). Neither costs a signal: the detector reads no reasoning or image
+block, and no catalog signal consumes them. Muse's wrapper (`retained_frame`
+with nested `record_json`) has no native path in the registry, so T3 is its
+only source today.
+
+Result: no review-relevant evidence is lost, so no Pi/Muse reader is built now.
+Re-measure when a signal starts to need reasoning or images, or when a T3
+thread is missing tool calls the native file has.
+
 A provider that computes a tool argument inside a script may record no input
 for that call; the call is still counted, and its input stays empty. Running
 items are emitted without a result so they never count as successful calls.
