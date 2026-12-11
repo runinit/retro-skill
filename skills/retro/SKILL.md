@@ -59,7 +59,7 @@ decisions. Process critique grants no new authority.
 - **`/retro-review`** (read-only) — review one session on any host and return
   findings with their coverage gaps; writes nothing. Selects the session (T3
   thread, provider session or explicit id) and the best transcript source
-  (native reader first, T3 Code activity as the fallback every provider has),
+  (T3 Code activity first under T3 Code, the provider's native reader otherwise),
   runs the pre-pass with the signals the source supports, and classifies what
   it finds without materializing it. See `references/review-command.md`.
 - **Auto** — optional SessionEnd hook, off by default. It is plugin-level, not

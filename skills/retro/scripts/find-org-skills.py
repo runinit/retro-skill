@@ -22,7 +22,7 @@ plugin version; a CLI that cannot be read is reported as standalone-only, and a
 CLI answer with a warning on stderr as partial-cli, not a complete catalogue.
 
 On T3 Code, keeps no catalogue of its own: reads the union of the skill roots
-of the agents it runs (`~/.agents/skills`, `~/.claude/skills`,
+of the agents it runs (`~/.agents/skills`, `~/.codex/skills`, `~/.claude/skills`,
 `~/.config/opencode/skills`, `~/.gemini/config/skills`). `T3CODE_THREAD_ID`
 selects it under `--host auto`.
 
@@ -451,6 +451,7 @@ def collect_t3(user_home: Path) -> list[dict[str, Any]]:
     """
     roots = (
         (user_home / ".agents" / "skills", ("*/SKILL.md",)),
+        (user_home / ".codex" / "skills", ("*/SKILL.md", ".system/*/SKILL.md")),
         (user_home / ".claude" / "skills", ("*/SKILL.md",)),
         (user_home / ".config" / "opencode" / "skills", ("*/SKILL.md",)),
         (user_home / ".gemini" / "config" / "skills", ("*/SKILL.md",)),
@@ -551,7 +552,8 @@ def _collect_codex(
                         "description_source": "catalogue",
                         "catalogue_description": text(entry.get("description")),
                         "repo_url": _repo_url(source),
-                        "marketplace": text(entry.get("marketplaceName")) or marketplace,
+                        "marketplace": text(entry.get("marketplaceName"))
+                        or marketplace,
                         "category": text(entry.get("category")),
                         "installed": entry["installed"],
                         "coverage": coverage,
@@ -608,7 +610,9 @@ def codex_catalogue(codex_home: Path, user_home: Path) -> list[dict[str, Any]]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--host", choices=("auto", "claude", "codex", "t3"), default="auto")
+    parser.add_argument(
+        "--host", choices=("auto", "claude", "codex", "t3"), default="auto"
+    )
     parser.add_argument("--claude-home", type=Path)
     parser.add_argument("--codex-home", type=Path)
     parser.add_argument("--output-format", choices=["json", "text"], default="json")

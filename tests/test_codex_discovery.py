@@ -43,6 +43,17 @@ class CodexDiscoveryTest(unittest.TestCase):
         self.assertEqual({r["name"] for r in rows}, {"local", "global"})
         self.assertTrue(all(r["installed"] and r["path"] for r in rows))
 
+    def test_t3_union_includes_codex_skills_and_system_skills(self):
+        self.skill(self.home / "skills/local/SKILL.md", "local", "Codex only")
+        self.skill(self.home / "skills/.system/builtin/SKILL.md", "builtin", "System")
+        self.skill(
+            self.home.parent / ".claude/skills/claude-one/SKILL.md",
+            "claude-one",
+            "Claude",
+        )
+        rows = discovery.collect_t3(self.home.parent)
+        self.assertEqual({r["name"] for r in rows}, {"local", "builtin", "claude-one"})
+
     def test_recorded_version_wins_over_newer_cached_copy(self):
         for version in ("1.0.0", "2.0.0"):
             self.skill(

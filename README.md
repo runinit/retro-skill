@@ -3,7 +3,7 @@
 
 # retro — session retrospectives for agent systems
 
-**LLM-driven session retrospection for AI coding agents: runs in Claude Code and Codex, and reads opencode sessions through a transcript adapter.** Improve accepted task completion at the required quality within economically feasible time and cost. `/retro` examines friction, unmet goals and reusable successes across instructions, knowledge, tools, environment and collaboration, then routes useful measures to seven destinations.
+**LLM-driven session retrospection for AI coding agents: runs in any agent that loads a skill (Claude Code, Codex, T3 Code, Antigravity, OpenCode, Pi, Muse), and reads Codex, opencode, Antigravity and T3 Code sessions through transcript adapters.** Improve accepted task completion at the required quality within economically feasible time and cost. `/retro` examines friction, unmet goals and reusable successes across instructions, knowledge, tools, environment and collaboration, then routes useful measures to seven destinations.
 
 [![License: MIT AND CC-BY-SA-4.0](https://img.shields.io/badge/License-MIT%20AND%20CC--BY--SA--4.0-blue.svg)](LICENSE-MIT)
 [![lint](https://github.com/lufox-digital/retro-skill/actions/workflows/lint.yml/badge.svg)](https://github.com/lufox-digital/retro-skill/actions/workflows/lint.yml)
@@ -265,6 +265,8 @@ retro-skill/
 │       ├── transcript-results.py     # output of Code Mode calls for the transcript readers
 │       ├── opencode-transcript.py    # renders an opencode session as layer-A JSONL
 │       ├── codex-transcript.py       # renders a Codex rollout as layer-A JSONL
+│       ├── antigravity-transcript.py # renders an Antigravity ACP log as layer-A JSONL
+│       ├── t3code-transcript.py      # renders T3 Code thread activity as layer-A JSONL
 │       ├── scan-memory-inventory.py  # Promote: memory backlog pre-pass
 │       ├── scan-cross-session.py     # layer-C JSONL scanner
 │       ├── find-org-skills.py        # runtime skill discovery (catalogue + installed)

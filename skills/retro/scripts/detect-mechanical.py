@@ -341,6 +341,10 @@ A18_BASH_PREFIX_TOKENS = 2  # e.g. "git status", "gh pr"
 REQUEST_LOG_TYPES = frozenset({"api-request", "api-request-blob"})
 
 
+#: Stands in for the events of a file whose transcript adapter refused it.
+ADAPTER_REFUSAL = "retro-adapter-refusal"
+
+
 def _is_request_log(ev: dict) -> bool:
     # `type` can be any JSON value; an unhashable one is simply not a log type.
     kind = ev.get("type")
@@ -371,16 +375,20 @@ def load_jsonl(path: Path) -> list[dict[str, Any]]:
             if _is_request_log(ev):
                 ev = {}
             events.append(fill_nested_result(ev))
-    if _antigravity_adapter().is_antigravity_rows(events):
-        return [
-            fill_nested_result(ev)
-            for ev in _antigravity_adapter().normalize_events(events, source_path=path)
-        ]
-    if _t3code_adapter().is_t3_rows(events):
-        return [
-            fill_nested_result(ev)
-            for ev in _t3code_adapter().normalize_events(events, source_path=path)
-        ]
+    antigravity, t3code = _antigravity_adapter(), _t3code_adapter()
+    for name, recognises, adapter in (
+        ("antigravity-transcript.py", antigravity.is_antigravity_rows, antigravity),
+        ("t3code-transcript.py", t3code.is_t3_rows, t3code),
+    ):
+        if not recognises(events):
+            continue
+        try:
+            converted = adapter.normalize_events(events, source_path=path)
+        except ValueError as error:
+            # The adapter recognised its rows and refused them: report that,
+            # never an empty analysis that reads as a clean session.
+            return [{"type": ADAPTER_REFUSAL, "reason": f"{name}: {error}"}]
+        return [fill_nested_result(ev) for ev in converted]
     return events
 
 
@@ -392,6 +400,13 @@ def transcript_coverage(events: list[dict[str, Any]]) -> dict[str, Any]:
     also contains a supported message. This is not a claim that every individual
     content block or pending result can be analyzed.
     """
+    refusal = next((ev for ev in events if ev.get("type") == ADAPTER_REFUSAL), None)
+    if refusal is not None:
+        return {
+            "status": "unsupported",
+            "recognized_events": 0,
+            "reason": f"{refusal['reason']}; analysis was not run.",
+        }
     recognized = sum(
         ev.get("type") in ("user", "assistant")
         and isinstance(_message(ev).get("content"), (str, list))

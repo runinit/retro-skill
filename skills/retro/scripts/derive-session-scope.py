@@ -460,13 +460,20 @@ def iter_events(path: Path):
                 continue
             raw_events.append(event)
     antigravity = _load_sibling("antigravity-transcript.py")
-    if antigravity.is_antigravity_rows(raw_events):
-        for event in antigravity.normalize_events(raw_events, source_path=resolved):
-            yield fill_nested_result(event)
-        return
     t3code = _load_sibling("t3code-transcript.py")
-    if t3code.is_t3_rows(raw_events):
-        for event in t3code.normalize_events(raw_events, source_path=resolved):
+    for name, recognises, adapter in (
+        ("antigravity-transcript.py", antigravity.is_antigravity_rows, antigravity),
+        ("t3code-transcript.py", t3code.is_t3_rows, t3code),
+    ):
+        if not recognises(raw_events):
+            continue
+        try:
+            converted = adapter.normalize_events(raw_events, source_path=resolved)
+        except ValueError as error:
+            # Refused rows hold no scope to report; an empty scope would read
+            # as a session that touched nothing.
+            raise ValueError(f"{name} refused {resolved.name}: {error}") from error
+        for event in converted:
             yield fill_nested_result(event)
         return
     for event in raw_events:
@@ -2467,7 +2474,11 @@ def main(argv: list[str]) -> int:
         print(f"no such transcript: {args.transcript_file}", file=sys.stderr)
         return 2
 
-    scope = collect(args.transcript_file, args.gitlab_host)
+    try:
+        scope = collect(args.transcript_file, args.gitlab_host)
+    except ValueError as error:
+        print(f"derive-session-scope: {error}", file=sys.stderr)
+        return 2
     if args.output_format == "json":
         print(json.dumps(scope, indent=2))
     else:

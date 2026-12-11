@@ -23,10 +23,11 @@ procedure, including the host-specific transcript choices, is in
 1. **Select the session** by an explicit id, `T3CODE_THREAD_ID`, or the current
    provider session id. Confirm the transcript by a verbatim phrase the user
    typed, never by mtime.
-2. **Choose the transcript source**, first that works: native Claude JSONL,
-   Codex rollout, opencode session, Antigravity ACP log, T3 Code activity. The
-   T3 source covers every provider T3 runs, Pi and Muse included; record each
-   refusal on the way.
+2. **Choose the transcript source**, first that works. Under T3 Code: T3 Code
+   activity, which covers every provider T3 runs, Pi and Muse included, then
+   the provider's native transcript. Elsewhere: the host's native transcript
+   (Claude JSONL, Codex rollout, opencode session, Antigravity ACP log).
+   Record each refusal on the way.
 3. **Run the native scripts unchanged**: `detect-mechanical.py` with the
    gated signal set for a non-Claude source (`friction-catalog.md` §
    Source-host coverage) and `collect-review-findings.py` with any PR or issue

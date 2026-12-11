@@ -3,17 +3,12 @@
 
 # T3 Code activity live check
 
-Checked on Linux on 2026-12-10 with T3 Code `v0.1.16-nightly.20261210.6030`,
-reading the live state database of a thread that had run Codex and an ACP
-registry provider (`subquadratic/subq-savant-1.4`) over several turns.
-
-## What was read
-
-`~/.t3/userdata/statev2.sqlite`, opened read-only: the thread's turn items in
-`orchestration_v2_projection_turn_items` (229 items at the first read).
-`command_execution` (120), `dynamic_tool` (67), `assistant_message` (57),
-`web_search` (21), `file_search` (16), `file_change` (7), `user_message` (6),
-`checkpoint` (5), `reasoning` (2), `handoff` (1), `system_notice` (1).
+Checked on Linux on 2026-12-11 with T3 Code `v0.1.16-nightly.20261211.6055`,
+reading the live state database. One recent thread per provider, each started
+by a person (a thread a delegating agent started has no human message and is
+refused by `--match`, as it should be). The first check, on 2026-12-10 with
+`v0.1.16-nightly.20261210.6030`, read one Codex and ACP thread; its totals did
+not add up and it ran the Claude-only signals, so it was replaced by this one.
 
 ## How
 
@@ -21,28 +16,57 @@ registry provider (`subquadratic/subq-savant-1.4`) over several turns.
 uv run skills/retro/scripts/t3code-transcript.py \
   --db ~/.t3/userdata/statev2.sqlite --thread <thread id> \
   --match "<a phrase the user typed>" > session.jsonl
-uv run skills/retro/scripts/detect-mechanical.py --transcript-file session.jsonl --output-format json
+uv run skills/retro/scripts/detect-mechanical.py --transcript-file session.jsonl \
+  --signals A1,A2,A3,A4,A6,A7,A8,A9,A12,A13,A14,A15,A16,A17,A19,A20 --output-format json
+uv run skills/retro/scripts/t3code-transcript.py \
+  --db ~/.t3/userdata/statev2.sqlite --thread <thread id> --native-refs
 ```
 
-The adapter's docstring notes that `file_search`, `checkpoint`, `handoff` and
-`system_notice` are not conversation and are skipped; `reasoning` is skipped
-because it is model thinking, not what the thread said. The `--match` guard is
-what selects the thread: the same database holds every thread, and the token is
-checked against human messages only, never tool output.
+`--thread` selects the thread: the database holds every thread, and only that
+thread's rows of `orchestration_v2_projection_turn_items` are read. `--match`
+then confirms the selection against the thread's human messages only, never an
+assistant message or tool output; it cannot select a different thread.
 
 ## Result
 
-`coverage.status: supported`; 232 tool uses paired; 120 findings (A1 17,
-A2 4, A3 40, A4 1, A5 17, A6 1, A9 10, A11 1, A12 4, A16 1, A18 10, A19 5).
-The run grew between the first and second read, as expected on a live thread.
+Each total below is the sum of its parts, counted by the script that ran the
+check. "Findings" is the gated set of `friction-catalog.md` § Source-host
+coverage; "all signals" adds the Claude-only ones for comparison.
+
+| Thread ran | Turn items | Tool uses paired | Findings (gated) | All signals | Native refs |
+|---|---|---|---|---|---|
+| Codex, then Muse | 72 | 44 | 23: A1 1, A2 1, A3 15, A4 1, A7 2, A9 1, A12 1, A19 1 | 25 | codex, muse (strong) |
+| Antigravity, then an ACP registry provider | 309 | 159 | 48: A1 9, A2 1, A3 21, A4 1, A7 1, A9 9, A12 1, A16 1, A19 4 | 80 | antigravity, acpRegistry (strong) |
+| Pi | 80 | 47 | 20: A1 2, A3 13, A4 1, A9 3, A19 1 | 36 | pi (strong) |
+| opencode | 268 | 131 | 96: A1 2, A2 1, A3 79, A4 1, A9 11, A13 2 | 100 | opencode (strong) |
+| Claude Code | 288 | 130 | 32: A1 8, A2 1, A3 9, A4 1, A9 6, A12 1, A13 2, A16 1, A19 3 | 45 | claudeAgent (strong) |
+
+Every thread reported `coverage.status: supported`. The gap between the two
+finding columns is what the Claude-only signals (A5, A11, A18 and the others)
+would have added from evidence T3 does not record in Claude's vocabulary; the
+gated run leaves them out and names them as skipped.
+
+## Item types
+
+Read as conversation: `user_message`, `assistant_message`,
+`command_execution`, `dynamic_tool`, `web_search`, `file_change`. Skipped:
+`reasoning` (model thinking, not what the thread said) and every type the
+adapter does not know, among them `file_search`, `checkpoint`, `handoff`,
+`system_notice`, `notification`, `thread_created` and `secret_request`.
+
+Two skipped types carry evidence a review can miss, a known coverage gap:
+`subagent` names a child thread (`childThreadId`) whose work is not read, and
+`error` records a failed provider call (`status: failed`, `title: Provider
+error`) that no signal sees.
 
 ## Per-provider coverage
 
 | Provider | Native id | Input | Output | Exit code | Notes |
 |---|---|---|---|---|---|
 | Codex | strong | yes | yes | yes | shell lines are reduced to their command; full output |
-| ACP registry (subquadratic) | strong | JSON | JSON or object | no | a running item has no result and is not counted |
-| Pi, Muse | via T3 only | what T3 records | what T3 records | unknown | no native reader yet; the T3 item is the transcript |
+| ACP registry, Antigravity | strong | JSON | JSON or object | no | a running item has no result and is not counted |
+| Claude Code, opencode | strong | yes | yes | when recorded | the native transcript keeps more; read it through `--native-refs` |
+| Pi, Muse | strong | what T3 records | what T3 records | when recorded | no native reader yet; the T3 item is the transcript |
 
 A provider that computes a tool argument inside a script may record no input
 for that call; the call is still counted, and its input stays empty. Running

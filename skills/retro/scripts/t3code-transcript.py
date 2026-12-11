@@ -12,6 +12,8 @@
         --match "a phrase the user typed" > session.jsonl
     uv run t3code-transcript.py --db ~/.t3/userdata/statev2.sqlite \\
         --thread <thread id> > session.jsonl
+    uv run t3code-transcript.py --db ~/.t3/userdata/statev2.sqlite \\
+        --thread <thread id> --native-refs
 
 WHY THIS EXISTS. T3 Code runs several agent providers (Claude Code, Codex,
 OpenCode, Antigravity, Pi, Muse) from one UI and keeps every thread in one
@@ -27,15 +29,25 @@ call with its input and output, ``web_search`` and ``file_change`` carry what
 their names say, plus ``reasoning`` items that hold model thinking rather than
 conversation. Each payload also names the provider's own item (``nativeItemRef``)
 and the run it belongs to. ``orchestration_v2_projection_messages`` holds the
-same conversation as plain messages, and ``--db`` reads both.
+same conversation as plain messages; ``--db`` reads the turn items only.
 
 MEASURED AGAINST T3 Code v0.1.16-nightly.20261210.6030 on Linux, reading the
 state database of live threads run by Codex and by an ACP registry provider
-(subquadratic). Coverage differs by provider: Codex items carry a strong
+(subquadratic), and re-checked on v0.1.16-nightly.20261211.6055 with one thread
+per provider: Claude Code, Codex, opencode, Antigravity, ACP registry, Pi and
+Muse (``docs/t3code-live-test.md``). Coverage differs by provider: Codex items carry a strong
 native id, exit codes and full command output; ACP-provider items carry the
 tool's JSON input and output. A running item has no result yet and is emitted
 without one, and a provider that computes a tool argument inside a script may
 record no input at all - neither is a successful call.
+
+NATIVE SESSIONS. ``--native-refs`` prints, as JSON, the provider sessions
+T3 bound to the thread (``orchestration_v2_projection_provider_threads``):
+each with its driver and the provider's own id (``nativeThreadRef``), which
+names the native transcript of that thread - a Claude Code session id, a Codex
+rollout id, an opencode ``ses_`` id, an Antigravity brain id, a Pi session
+file. A fallback to the native transcript follows these ids, so it reads the
+same thread and never another session that happens to hold the phrase.
 
 REFUSALS. Exit 2 when the file holds no T3 activity, when ``--match`` does not
 occur in a human message, or when tool calls were seen and none rendered.
@@ -99,14 +111,11 @@ TOOL_NAMES = {
     "apply_patch": "Patch",
     "search_web": "WebSearch",
 }
-USER_REQUEST_INNER = re.compile(
-    r"<user_request>\s*([\s\S]*?)\s*</user_request>", re.DOTALL
+SHELL_FLAG = re.compile(
+    r"^(?P<shell>\S*(?:bash|sh|zsh|fish|pwsh|powershell))\s+"
+    r"(?:-[a-z]*c[a-z]*)\s+(?P<rest>[\s\S]*)$",
+    re.IGNORECASE,
 )
-USER_REQUEST_OUTER = re.compile(
-    r"<USER_REQUEST>\s*([\s\S]*?)\s*</USER_REQUEST>", re.DOTALL
-)
-SHELL_FLAG = re.compile(r"^(?P<shell>\S*(?:bash|sh|zsh|fish|pwsh|powershell))\s+"
-                        r"(?:-[a-z]*c[a-z]*)\s+(?P<rest>[\s\S]*)$", re.IGNORECASE)
 
 
 def is_t3_rows(rows: list[dict[str, Any]]) -> bool:
@@ -141,15 +150,35 @@ def _is_message_row(row: dict[str, Any]) -> bool:
     )
 
 
+def _enclosed(text: str, start_tag: str, end_tag: str) -> str | None:
+    """The text between the first start tag and the next end tag, if both occur.
+
+    Found with ``str.find``, not a regular expression: a lazy group between two
+    whitespace runs backtracks quadratically on a long message with no end tag.
+    """
+    start = text.find(start_tag)
+    if start < 0:
+        return None
+    start += len(start_tag)
+    end = text.find(end_tag, start)
+    if end < 0:
+        return None
+    return text[start:end].strip()
+
+
 def _human_text(raw: Any) -> str:
-    """The user's own words, without T3's wrapper instructions or metadata."""
+    """The user's own words, without the wrapper instructions or metadata.
+
+    T3 and Antigravity wrap the message in ``<USER_REQUEST>``, sometimes with a
+    nested ``<user_request>``; a message without its end tag is read whole.
+    """
     if not isinstance(raw, str):
         return ""
-    inner = USER_REQUEST_INNER.search(raw)
-    if inner:
-        return inner.group(1).strip()
-    outer = USER_REQUEST_OUTER.search(raw)
-    text = outer.group(1) if outer else raw
+    inner = _enclosed(raw, "<user_request>", "</user_request>")
+    if inner is not None:
+        return inner
+    outer = _enclosed(raw, "<USER_REQUEST>", "</USER_REQUEST>")
+    text = outer if outer is not None else raw
     text = text.split("<ADDITIONAL_METADATA>", 1)[0]
     return text.strip()
 
@@ -206,10 +235,12 @@ def _is_error(item: dict[str, Any], output: Any) -> bool:
     if str(item.get("status") or "").lower() in ERROR_STATUSES:
         return True
     code = item.get("exitCode")
-    if isinstance(code, int) and not isinstance(code, bool) and code != 0:
-        return True
+    if isinstance(code, int) and not isinstance(code, bool):
+        # A recorded exit code decides; output that merely starts with
+        # "Error:" (a grep for it, a log line) is not a failure.
+        return code != 0
     text = _text_of(output)
-    return text.startswith("tool call error") or text.startswith("Error:")
+    return text.startswith(("tool call error", "Error:"))
 
 
 def _call_id(item: dict[str, Any]) -> str:
@@ -252,9 +283,12 @@ def _tool_use(item: dict[str, Any]) -> dict[str, Any] | None:
     else:
         return None
     tool_input = _tool_input(item, name)
-    if kind == "web_search" and "query" not in tool_input:
-        if isinstance(item.get("query"), str):
-            tool_input["query"] = item["query"]
+    if (
+        kind == "web_search"
+        and "query" not in tool_input
+        and isinstance(item.get("query"), str)
+    ):
+        tool_input["query"] = item["query"]
     if kind == "file_change":
         tool_input = {"file_paths": _file_paths(_text_of(item.get("text")))}
     return {
@@ -368,17 +402,21 @@ def normalize_events(
             kind = None
 
         if _is_message_row(item) or kind in ("user_message", "assistant_message"):
-            role = item.get("role") if _is_message_row(item) else (
-                "user" if kind == "user_message" else "assistant"
+            role = (
+                item.get("role")
+                if _is_message_row(item)
+                else ("user" if kind == "user_message" else "assistant")
             )
             raw = item.get("text")
-            text = _human_text(raw) if role == "user" else (
-                raw if isinstance(raw, str) else _text_of(raw)
+            text = (
+                _human_text(raw)
+                if role == "user"
+                else (raw if isinstance(raw, str) else _text_of(raw))
             )
             is_meta = role == "user" and (
                 item.get("createdBy") not in (None, "user") or not text
             )
-            if not is_meta and text:
+            if role == "user" and not is_meta and text:
                 human_seen.append(text)
             message: dict[str, Any] = {
                 "role": role,
@@ -479,12 +517,57 @@ def read_rows(
     return rows
 
 
+def _connect(db: Path) -> sqlite3.Connection:
+    """Open T3's database read-only: the server keeps it open, a reader must not write.
+
+    ``as_uri`` percent-encodes the path, so a ``?``, ``#`` or ``%`` in it cannot
+    end the file name and add or override URI parameters such as ``mode``.
+    """
+    if not db.is_file():
+        raise ValueError(f"no T3 database at {db}")
+    return sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True)
+
+
+def native_refs(db: Path, thread: str) -> list[dict[str, Any]]:
+    """The provider sessions T3 bound to a thread, with the provider's own ids."""
+    connection = _connect(db)
+    try:
+        query = (
+            "select provider_thread_id, provider, first_run_ordinal,"
+            " last_run_ordinal, payload_json"
+            " from orchestration_v2_projection_provider_threads"
+            " where thread_id = ? order by first_run_ordinal"
+        )
+        refs = []
+        for provider_thread, provider, first, last, payload in connection.execute(
+            query, (thread,)
+        ):
+            try:
+                ref = json.loads(payload).get("nativeThreadRef") or {}
+            except (json.JSONDecodeError, AttributeError):
+                ref = {}
+            refs.append(
+                {
+                    "provider_thread_id": provider_thread,
+                    "driver": ref.get("driver") or provider,
+                    "native_id": ref.get("nativeId"),
+                    "strength": ref.get("strength"),
+                    "first_run": first,
+                    "last_run": last,
+                }
+            )
+    finally:
+        connection.close()
+    if not refs:
+        raise ValueError(f"no provider session bound to thread {thread!r}")
+    return refs
+
+
 def _rows_from_db(db: Path, thread: str | None) -> list[dict[str, Any]]:
     """Turn items of one thread, read-only, from T3's state database."""
     if not thread:
         raise ValueError("--db needs --thread")
-    # mode=ro: the server keeps this database open; a reader must not write.
-    connection = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+    connection = _connect(db)
     try:
         rows: list[dict[str, Any]] = []
         query = (
@@ -515,9 +598,23 @@ def main() -> None:
     parser.add_argument("--db", type=Path, help="T3 statev2.sqlite")
     parser.add_argument("--thread", help="T3 thread id, with --db")
     parser.add_argument("--match", help="literal phrase in a human user message")
+    parser.add_argument(
+        "--native-refs",
+        action="store_true",
+        help="print the thread's provider sessions and native ids, with --db",
+    )
     args = parser.parse_args()
     if args.transcript_file is None and args.db is None:
         parser.error("give --transcript-file or --db")
+    if args.native_refs:
+        if args.db is None or not args.thread:
+            parser.error("--native-refs needs --db and --thread")
+        try:
+            refs = native_refs(args.db, args.thread)
+        except (OSError, ValueError, sqlite3.Error) as error:
+            parser.exit(2, f"t3code-transcript: {error}\n")
+        print(json.dumps(refs, indent=2))
+        return
     try:
         rows = read_rows(args.transcript_file, args.db, args.thread)
         lines = render(rows, token=args.match, source_path=args.transcript_file)

@@ -71,14 +71,16 @@ what Claude Code records. On a transcript from another host (Codex, opencode,
 Antigravity, T3 Code activity, Pi, Muse) the review runs this set by default:
 
 ```
-A1,A2,A3,A4,A6,A7,A8,A9,A12,A13,A14,A16,A17,A19,A20
+A1,A2,A3,A4,A6,A7,A8,A9,A12,A13,A14,A15,A16,A17,A19,A20
 ```
 
 Excluded unless the source is Claude Code: **A5** (Claude tool names in
 `A5_PARALLELIZABLE_TOOLS`), **A10** (`<command-name>` reminder expansions),
 **A11** (the Read/Bash split and `bypassPermissions`), **A18** (Bash-only
 permission prefixes), **A21** (Claude's memory store) and **C6** (reads
-`~/.claude/CLAUDE.md` and counts Claude hook denials). Pass `--signals` to widen
+`~/.claude/CLAUDE.md` and counts Claude hook denials). Every A-signal is in
+exactly one of the two lists: A15 runs everywhere, because each adapter renders
+a shell command, `git commit` included, as `Bash`. Pass `--signals` to widen
 or narrow it; the report always names the signals that ran and those skipped
 for lack of host evidence, because a clean result on a skipped signal is not a
 clean result.

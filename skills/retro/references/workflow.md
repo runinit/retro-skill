@@ -423,23 +423,34 @@ rollout whose tool calls all fail to render is refused with exit 2.
 ### T3 Code activity
 
 T3 Code keeps every thread in `~/.t3/userdata/statev2.sqlite` (turn items,
-messages, provider-session bindings, subagents). It is the transcript source
-for a provider with no native reader retro can use (Pi, Muse today), and the
-fallback everywhere. Select the thread by an id, or by `T3CODE_THREAD_ID` in a
+messages, provider-session bindings, subagents). Under T3 Code it is the
+default transcript source, whatever provider ran the thread, and the only one
+for a provider with no native reader retro can use (Pi, Muse today); the
+provider's native transcript is the fallback. Select the thread by an id, or by `T3CODE_THREAD_ID` in a
 T3 session, and confirm it by a phrase the human typed:
 
 ```bash
+# A private, unique file: the transcript can hold secrets, and a fixed /tmp
+# name is shared with every other run and user on the machine.
+TF=$(mktemp "${TMPDIR:-/tmp}/retro-t3.XXXXXX.jsonl")
+trap 'rm -f "$TF"' EXIT
 uv run "${CLAUDE_SKILL_DIR}/scripts/t3code-transcript.py" \
   --db ~/.t3/userdata/statev2.sqlite --thread "$T3CODE_THREAD_ID" --match "$TOKEN" \
-  > /tmp/retro-t3-session.jsonl
+  > "$TF"
 uv run "${CLAUDE_SKILL_DIR}/scripts/detect-mechanical.py" \
-  --transcript-file /tmp/retro-t3-session.jsonl --signals "$SIGNALS" --output-format json
+  --transcript-file "$TF" --signals "$SIGNALS" --output-format json
 ```
+
+`--native-refs` with the same `--db` and `--thread` lists the provider
+sessions T3 bound to the thread, each with the provider's own id; the native
+transcript of a T3 thread is found through it, never by a phrase sweep
+(`review-command.md` Step 1).
 
 The database is opened `mode=ro`. `SIGNALS` is the non-Claude set of
 `friction-catalog.md` § Source-host coverage, since T3 records no Claude tool
-vocabulary; a Claude Code thread inside T3 has its native JSONL, which the
-first source above reads instead. `--transcript-file` also accepts a JSONL
+vocabulary. A Claude Code thread inside T3 also has its native JSONL: read it
+too when a finding needs a signal the gated set leaves out, and name both
+sources. `--transcript-file` also accepts a JSONL
 export of turn items. Running items carry no result and are not counted as
 calls, and a provider that computes an argument inside a script may record no
 input for it.

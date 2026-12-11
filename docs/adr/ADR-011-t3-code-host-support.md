@@ -5,7 +5,7 @@
 
 **Status:** Proposed
 **Date:** 2026-12-10
-**Touches:** `skills/retro/scripts/t3code-transcript.py`, `skills/retro/scripts/detect-mechanical.py`, `skills/retro/scripts/derive-session-scope.py`, `skills/retro/scripts/find-org-skills.py`, `skills/retro/scripts/steering-size.py`, `skills/retro/references/review-command.md`, `commands/retro-review.md`, `tests/test_t3code_transcript.py`, `tests/fixtures/t3/`
+**Touches:** `skills/retro/scripts/t3code-transcript.py`, `skills/retro/scripts/antigravity-transcript.py`, `skills/retro/scripts/collect-session-metrics.py`, `skills/retro/scripts/detect-mechanical.py`, `skills/retro/scripts/derive-session-scope.py`, `skills/retro/scripts/find-org-skills.py`, `skills/retro/scripts/steering-size.py`, `skills/retro/references/review-command.md`, `commands/retro-review.md`, `tests/test_t3code_transcript.py`, `tests/fixtures/t3/`, `tests/test_antigravity_transcript.py`, `tests/fixtures/antigravity/`, `tests/transcript_helpers.py`
 
 ## Context
 
@@ -25,10 +25,15 @@ reads the wrong agent's paths looks clean instead of wrong.
    reads. It is auto-detected like the Antigravity adapter, and refuses with
    exit 2 when there is no activity, when `--match` is not in a human message,
    or when tool calls were seen and none rendered.
-2. **Native readers win where they exist.** The review command tries Claude
-   JSONL, a Codex rollout, an opencode session and an Antigravity log before
-   T3 activity, and records each refusal. T3 covers every provider; it is the
-   floor, not the ceiling.
+2. **Under T3 Code, T3 comes first; elsewhere, the native reader.** Inside T3
+   the review reads T3 activity first, so every provider is selected and
+   reviewed the same way, and falls back to the provider's native transcript
+   (Claude JSONL, Codex rollout, opencode session, Antigravity log). Outside
+   T3 the host's native reader is the only source. Each refusal is recorded,
+   and a finding that needs a detail T3 does not model reads the native
+   transcript too. The native transcript of a T3 thread is the one T3 bound to
+   it (`t3code-transcript.py --native-refs`), never a file a phrase sweep
+   found: a sweep can return another session that quotes the phrase.
 3. **T3 supplies what it knows.** `find-org-skills.py` gains `--host t3`
    (selected by `T3CODE_THREAD_ID`) and reads the union of the providers'
    skill roots, since T3 keeps no catalogue of its own. Promote stays
@@ -65,9 +70,12 @@ reads the wrong agent's paths looks clean instead of wrong.
 - A T3 thread from any provider can be reviewed, including Pi and Muse, but
   the T3 source's fidelity per provider is a coverage limit the report must
   state, not a guarantee.
-- The adapter is a new `*-transcript.py` and follows `AGENTS.md`: its
-  docstring names the T3 version measured, and `docs/t3code-live-test.md`
-  records the live check.
+- The adapters are new `*-transcript.py` scripts and follow `AGENTS.md`: each
+  docstring names the version measured; `docs/t3code-live-test.md` records the
+  T3 live check, and `tests/fixtures/antigravity/` holds a redacted real
+  Antigravity CLI session.
+- A Claude Code thread read through T3 gets the non-Claude signal set; its
+  native JSONL is read as well when a finding needs a Claude-only signal.
 - `T3CODE_THREAD_ID` joins `CODEX_THREAD_ID` as a host signal; a host that
   exports neither keeps the Claude default.
 - Installed copies and the source checkout can drift (one already carried an

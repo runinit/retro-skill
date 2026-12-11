@@ -18,6 +18,7 @@ LLM-driven session retrospection skill. Detects friction in agent sessions and m
 - `skills/retro/scripts/transcript-results.py` — Puts the output of a Code Mode call, which Claude Code stores in `toolUseResult`, into its result block for the transcript readers (not a command)
 - `skills/retro/scripts/opencode-transcript.py` — Renders an opencode session (SQLite) as the JSONL Schicht A reads
 - `skills/retro/scripts/codex-transcript.py` — Renders a Codex CLI rollout as the JSONL Schicht A reads; real excerpts in `tests/fixtures/codex/`
+- `skills/retro/scripts/antigravity-transcript.py` — Renders an Antigravity ACP log (`transcript.jsonl`, hydrated from `transcript_full.jsonl`) as the JSONL Schicht A reads; real excerpt in `tests/fixtures/antigravity/`
 - `skills/retro/scripts/t3code-transcript.py` — Renders T3 Code thread activity (JSONL export or the read-only state database) as the JSONL Schicht A reads; the transcript source for Pi and Muse, which have no native reader here; real excerpts in `tests/fixtures/t3/`, live check in `docs/t3code-live-test.md`
 - `skills/retro/scripts/collect-session-metrics.py` — Normalizes recorded usage, observed time and provenance; unknown costs and parent/child counter overlap remain explicit
 - `skills/retro/scripts/find-org-skills.py` — Skill discovery: every marketplace skill, installed or not

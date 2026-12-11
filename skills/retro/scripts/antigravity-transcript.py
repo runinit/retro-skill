@@ -17,6 +17,15 @@ Antigravity ACP sessions write step-indexed records (`USER_INPUT`, `PLANNER_RESP
 `detect-mechanical.py`, `derive-session-scope.py` (used by `collect-review-findings.py`),
 and `collect-session-metrics.py` read the Claude envelope or call `normalize_events`
 from this adapter automatically when an Antigravity ACP file is supplied.
+
+Measured on sessions written by Antigravity CLI (`agy`, language server 1.5.25,
+November 2026) and checked with `agy` 1.5.29; a redacted excerpt of a real
+session is in `tests/fixtures/antigravity/`. In `transcript.jsonl` every tool
+argument is a JSON-encoded string and long fields are cut with a
+`<truncated N bytes>` marker; `transcript_full.jsonl` holds the same rows
+whole, with raw argument values. A result starts with its `Created At` and
+`Completed At` lines, often twice, and a shell result reports
+`Command exited with code N.`
 """
 
 from __future__ import annotations
@@ -40,23 +49,21 @@ def _opencode():
 
 
 @functools.cache
+def _t3code():
+    return load_sibling(__file__, "t3code-transcript.py")
+
+
+@functools.cache
 def _metrics():
     return load_sibling(__file__, "collect-session-metrics.py")
+
 
 ANTIGRAVITY_ROW_TYPES = frozenset(
     {"USER_INPUT", "PLANNER_RESPONSE", "GENERIC", "CHECKPOINT", "SYSTEM_MESSAGE"}
 )
 ERROR_STATUSES = frozenset({"ERROR", "INVALID", "CANCELED", "CANCELLED", "FAILED"})
-CMD_EXIT_CODE = re.compile(r"^Command exited with code (-?\d+)\s*$", re.MULTILINE)
-USER_REQUEST_INNER = re.compile(
-    r"<user_request>\s*([\s\S]*?)\s*</user_request>", re.DOTALL
-)
-USER_REQUEST_OUTER = re.compile(
-    r"<USER_REQUEST>\s*([\s\S]*?)\s*</USER_REQUEST>", re.DOTALL
-)
-CREATED_COMPLETED_PREFIX = re.compile(
-    r"\A(?:Created At:[^\n]*\n)?(?:Completed At:[^\n]*\n)?"
-)
+CMD_EXIT_CODE = re.compile(r"^Command exited with code (-?\d+)\.?\s*$", re.MULTILINE)
+CREATED_COMPLETED_PREFIX = re.compile(r"\A(?:(?:Created|Completed) At:[^\n]*\n)*")
 
 
 def is_antigravity_rows(rows: list[dict[str, Any]]) -> bool:
@@ -134,16 +141,8 @@ def _hydrate_truncated_rows(
 
 
 def _extract_human_text(raw: Any) -> str:
-    """Extract the user's actual message without T3 wrapper instructions/metadata."""
-    if not isinstance(raw, str):
-        return ""
-    inner = USER_REQUEST_INNER.search(raw)
-    if inner:
-        return inner.group(1).strip()
-    outer = USER_REQUEST_OUTER.search(raw)
-    text = outer.group(1) if outer else raw
-    text = text.split("<ADDITIONAL_METADATA>", 1)[0]
-    return text.strip()
+    """The user's own words; the wrapper format is the one T3 Code writes."""
+    return _t3code()._human_text(raw)
 
 
 def _parse_int(value: Any) -> int | None:
@@ -297,9 +296,9 @@ def _collect_metrics(
         if all(v is not None for v in out_vals):
             counts["output_tokens"] = sum(v for v in out_vals if v is not None)
         known_parts = [
-            counts[k]
+            value
             for k in ("input_tokens", "cached_input_tokens", "output_tokens")
-            if counts[k] is not None
+            if (value := counts[k]) is not None
         ]
         if known_parts and len(known_parts) == 3:
             counts["total_tokens"] = sum(known_parts)
@@ -459,7 +458,10 @@ def normalize_events(
             generic_rows: list[dict[str, Any]] = []
             while j < n and isinstance(rows[j], dict):
                 next_kind = rows[j].get("type")
-                if isinstance(next_kind, str) and next_kind in ("GENERIC", "SYSTEM_MESSAGE"):
+                if isinstance(next_kind, str) and next_kind in (
+                    "GENERIC",
+                    "SYSTEM_MESSAGE",
+                ):
                     if next_kind == "GENERIC":
                         generic_rows.append(rows[j])
                     j += 1

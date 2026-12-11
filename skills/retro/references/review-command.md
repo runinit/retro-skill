@@ -21,31 +21,71 @@ The thread under review is named, in order of preference:
 3. the current provider session id (`CODEX_THREAD_ID`, `CLAUDE_SESSION_ID`).
 
 The selected transcript is confirmed **by content**, never by mtime or path:
-a verbatim phrase the user typed must occur in a human message. If the
-candidate fails the check, sweep the native session directories newest-first
-and take the first file that carries the token (see `workflow.md` § Shared
-pipeline). An empty candidate list means the path or host is wrong; an empty
-match means the token is.
+a verbatim phrase the user typed must occur in a human message.
+
+**A T3 thread keeps its identity.** Its native transcript is the one T3 bound
+to it, never a file found by the phrase alone, which could be another session
+that quotes it. List the bindings first:
+
+```bash
+uv run "${CLAUDE_SKILL_DIR}/scripts/t3code-transcript.py" \
+  --db ~/.t3/userdata/statev2.sqlite --thread "$THREAD" --native-refs
+```
+
+Each entry names the `driver` and the provider's own `native_id`. A thread
+that ran several providers lists each, in run order: review each part, or name
+the parts left out. Then confirm that file by the phrase. If no binding names a
+file, or the file fails the check, the native source refuses with that reason;
+it never falls back to a sweep.
+
+**Outside T3**, the current provider session id names the file; when the host
+exports none, sweep the native session directories newest-first and take the
+first file that carries the token (see `workflow.md` § Shared pipeline). An
+empty candidate list means the path or host is wrong; an empty match means the
+token is.
 
 ## Step 2: Choose the transcript source
 
 Try these in order and keep the first that works. Print the choice and why, so
-the report is reproducible:
+the report is reproducible.
+
+**Under T3 Code** (`T3CODE_THREAD_ID` is set, or the id names a T3 thread), T3's
+activity store comes first: it holds the thread whatever provider ran it, with
+the same selection and child links for each. The native reader of the thread's
+provider follows as the fallback:
 
 | Priority | Source | How |
 |---|---|---|
-| 1 | Native Claude Code transcript | the session JSONL under `~/.claude/projects/<slug>/` |
-| 2 | Native Codex rollout | `codex-transcript.py --transcript-file <rollout> --match <token>` |
-| 3 | Native opencode session | `opencode-transcript.py --match <token> --session <id>` |
-| 4 | Native Antigravity ACP log | `antigravity-transcript.py --transcript-file <transcript.jsonl>` |
-| 5 | T3 Code activity | `t3code-transcript.py --db ~/.t3/userdata/statev2.sqlite --thread <id> --match <token>` |
+| 1 | T3 Code activity | `t3code-transcript.py --db ~/.t3/userdata/statev2.sqlite --thread <id> --match <token>` |
+| 2 | The provider's native transcript | the file its `--native-refs` entry names, read as in the table below |
 
-The T3 source is the fallback that works for every provider T3 runs,
-including Pi and Muse, which have no native reader here. The native sources
-keep more detail where they exist (Codex records exit codes and full output;
-ACP providers record JSON tool input), so they win when present. A source that
-refuses (no matching human message, no rendered tool call) falls through to the
-next one with its reason recorded.
+The `native_id` of each driver names its file:
+
+| `driver` | Native file |
+|---|---|
+| `claudeAgent` | `~/.claude/projects/*/<native_id>.jsonl` |
+| `codex` | `~/.codex/sessions/**/rollout-*-<native_id>.jsonl` |
+| `opencode` | the session `<native_id>` (`opencode-transcript.py --session`) |
+| `antigravity` | `~/.gemini/antigravity-cli/brain/<native_id>/.system_generated/logs/transcript.jsonl`; a thread T3 ran over ACP may have none |
+| `pi` | `<native_id>` is the session file itself; no reader yet |
+| `muse`, `acpRegistry` | no native reader; T3 activity is the only source |
+
+**Outside T3 Code**, read the host's own transcript:
+
+| Host | Source | How |
+|---|---|---|
+| Claude Code | Native Claude Code transcript | the session JSONL under `~/.claude/projects/<slug>/` |
+| Codex | Native Codex rollout | `codex-transcript.py --transcript-file <rollout> --match <token>` |
+| opencode | Native opencode session | `opencode-transcript.py --match <token> --session <id>` |
+| Antigravity | Native Antigravity ACP log | `antigravity-transcript.py --transcript-file <transcript.jsonl> --match <token>` |
+| Pi, Muse | none yet | not reviewable outside T3 Code; say so instead of guessing |
+
+The T3 item is a projection of what the provider recorded and can omit what T3
+does not model (Codex exit codes and full output, ACP JSON tool input). When a
+finding depends on such a detail, or the T3 source reports a coverage gap, read
+the native transcript as well and name both sources. A source that refuses (no
+matching human message, no rendered tool call) falls through to the next one
+with its reason recorded.
 
 ## Step 3: Run the native scripts unchanged
 
@@ -63,7 +103,7 @@ uv run ${CLAUDE_SKILL_DIR}/scripts/collect-review-findings.py \
 `SIGNALS` is:
 
 ```
-A1,A2,A3,A4,A6,A7,A8,A9,A12,A13,A14,A16,A17,A19,A20
+A1,A2,A3,A4,A6,A7,A8,A9,A12,A13,A14,A15,A16,A17,A19,A20
 ```
 
 for a non-Claude source, and the full set (omit `--signals`) for a Claude Code
@@ -94,13 +134,12 @@ Return a short report and nothing else:
 
 | Host | Invocation |
 |---|---|
-| Antigravity CLI | `/retro-review` |
-| Claude Code | `/retro:review` |
-| Codex | `$retro-review` |
-| OpenCode | ask it to use the `retro-review` skill |
-| Pi | `/skill:retro-review` |
-| Muse CLI | `/retro-review` |
+| Claude Code | `/retro:retro-review` |
+| Codex | `$retro` and ask for a read-only review |
+| Pi | `/skill:retro` and ask for a read-only review |
+| Antigravity CLI, OpenCode, Muse CLI | ask it to use the `retro` skill for a read-only review |
 
-Claude Code loads the plugin command; the other hosts load the skill and its
-`references/review-command.md`. None of them needs a T3 UI to run, but under T3
-the thread id and child links come from the session for free.
+Claude Code loads the plugin command `commands/retro-review.md`. The other
+hosts have no plugin commands; they load the `retro` skill, whose mode list
+points the review here. None of them needs a T3 UI to run, but under T3 the
+thread id and child links come from the session for free.
