@@ -73,6 +73,14 @@ A repository document that `AGENTS.md` links, or that a configured agent loads
 (a review guide its review agent reads), is part of that store: moving a rule
 there is still `project-rule`.
 
+**Other agents' instruction files are pointers, never a second store.** On a
+host whose agent loads its own file name (Gemini and Antigravity read
+`GEMINI.md`), ensure `<project>/GEMINI.md` exists and holds one line that points
+at `AGENTS.md` (for example `See AGENTS.md for the project rules.`). Write no
+rule into it: a copied rule drifts from its original, the failure the catalog's
+copy check exists for. The pointer is its only content, and `AGENTS.md` stays
+where the rule lives.
+
 **Decision records.** A decision — what was chosen, what was ruled out and
 why — is a `project-rule` too. Its place is the one the root `AGENTS.md`
   declares, as `**ADRs:** yes — <directory>` or

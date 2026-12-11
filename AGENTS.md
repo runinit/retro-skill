@@ -22,6 +22,7 @@ LLM-driven session retrospection skill. Detects friction in agent sessions and m
 - `skills/retro/scripts/t3code-transcript.py` — Renders T3 Code thread activity (JSONL export or the read-only state database) as the JSONL Schicht A reads; the transcript source for Pi and Muse, which have no native reader here; real excerpts in `tests/fixtures/t3/`, live check in `docs/t3code-live-test.md`
 - `skills/retro/scripts/collect-session-metrics.py` — Normalizes recorded usage, observed time and provenance; unknown costs and parent/child counter overlap remain explicit
 - `skills/retro/scripts/find-org-skills.py` — Skill discovery: every marketplace skill, installed or not
+- `skills/retro/scripts/host_registry.py` — One table of the hosts retro runs on: ids, per-host signal gating (the non-Claude signal set), env markers and native readers
 - `skills/retro/scripts/find-installed-skills.sh` — Installed-only detail (paths, git remotes)
 - `skills/retro/scripts/scan-cross-session.py` — Cross-session JSONL scanner (Schicht-C)
 - `skills/retro/references/prior-attempts.md` — Find previous interventions through scoped memories, session indexes and original records

@@ -90,9 +90,9 @@ with its reason recorded.
 ## Step 3: Run the native scripts unchanged
 
 ```bash
-# The gated signal set: see friction-catalog.md § Source-host coverage.
+# The host's signal set: see friction-catalog.md § Source-host coverage.
 uv run ${CLAUDE_SKILL_DIR}/scripts/detect-mechanical.py \
-  --transcript-file "$TF" --signals "$SIGNALS" --output-format json
+  --transcript-file "$TF" --host "$HOST" --output-format json
 
 # Review threads and tracker feedback on the session's PRs/MRs and issues.
 uv run ${CLAUDE_SKILL_DIR}/scripts/collect-review-findings.py \
@@ -100,14 +100,16 @@ uv run ${CLAUDE_SKILL_DIR}/scripts/collect-review-findings.py \
   --output-format json
 ```
 
-`SIGNALS` is:
+`HOST` is the source's host id (`claude`, `codex`, `opencode`, `antigravity`,
+`t3`, `pi`, `muse`; `host_registry.py`). For a non-Claude source it runs
 
 ```
 A1,A2,A3,A4,A6,A7,A8,A9,A12,A13,A14,A15,A16,A17,A19,A20
 ```
 
-for a non-Claude source, and the full set (omit `--signals`) for a Claude Code
-transcript. On a repeat review in one session, add `--scan-since <time of the
+and names the skipped signals in the report; a Claude Code transcript runs the
+full set. `--signals` still overrides `--host` for a targeted review. On a
+repeat review in one session, add `--scan-since <time of the
 previous review>` to both scripts.
 
 **Child threads (T3).** A T3 thread's subagents run in threads of their own,

@@ -48,3 +48,5 @@ that moved with its code may be fixed in place.
 
 - [ADR-009: Mechanical detector findings and signal selection](ADR-009-mechanical-detector-output.md)
 - [ADR-010: Review feedback and detail lookups](ADR-010-review-collector-output.md)
+- [ADR-012: One host registry gates signals per host](ADR-012-host-registry.md)
+- [ADR-013: GEMINI.md points at AGENTS.md](ADR-013-gemini-md-pointer.md)

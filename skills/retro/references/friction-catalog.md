@@ -47,7 +47,7 @@ Fast, deterministic, regex/count-based, with Bash syntax parsing for A20 polling
 | A3 | Tool output verbosity | `len(tool_result) > X` without subsequent filter | Token waste, wrong tool (cat vs head, full Read vs Range) |
 | A4 | Tool call count vs task | Total tool calls / user messages ratio above threshold | Inefficiency for simple task |
 | A5 | Sequential vs parallel | Multiple independent calls serial in separate blocks | Performance waste |
-| A6 | User correction phrases | Line-start openers (EN + DE: `no\|nope\|stop\|don't\|wrong\|nein\|nicht\|falsch\|quatsch\|warum\|wieso\|manno` …) **plus** curated mid-line DE phrases (`raus damit`, `endlich mal`, `so nicht`, `mach … selber`, `sei genau` …), ALL CAPS, `!!!` | Classic friction — DE speakers correct mid-sentence, which line-anchored EN openers miss |
+| A6 | User correction phrases | Line-start openers (EN + DE: `no\|nope\|stop\|don't\|wrong\|nein\|nicht\|falsch\|quatsch\|warum\|wieso\|manno` …) **plus** curated mid-line DE phrases (`raus damit`, `endlich mal`, `so nicht`, `mach … selber`, `sei genau` …), ALL CAPS, `!!!`. Markdown quote lines (`>`) are dropped first: quoted text is not the user's own words (a T3 quote reply renders it that way) | Classic friction — DE speakers correct mid-sentence, which line-anchored EN openers miss |
 | A7 | Prompt repetition | Semantic similarity of user messages within N turns | Assistant didn't understand |
 | A8 | Prompt sequence repetition | n-gram match (n=2..5) over user message sequence | Workflow ripe for snippet/command |
 | A9 | Tool sequence repetition | n-gram match over tool_use names; a sequence of generic tools only (Bash, Read, Write, Edit, REPL, Poll, …) is left out | Composition opportunity, skill instruction gap |
@@ -68,22 +68,25 @@ Fast, deterministic, regex/count-based, with Bash syntax parsing for A20 polling
 
 The pre-pass reads the message envelope of any host, but some signals assume
 what Claude Code records. On a transcript from another host (Codex, opencode,
-Antigravity, T3 Code activity, Pi, Muse) the review runs this set by default:
+Antigravity, T3 Code activity, Pi, Muse) pass `--host <id>` and the review runs
+the non-Claude set:
 
 ```
 A1,A2,A3,A4,A6,A7,A8,A9,A12,A13,A14,A15,A16,A17,A19,A20
 ```
 
-Excluded unless the source is Claude Code: **A5** (Claude tool names in
-`A5_PARALLELIZABLE_TOOLS`), **A10** (`<command-name>` reminder expansions),
-**A11** (the Read/Bash split and `bypassPermissions`), **A18** (Bash-only
-permission prefixes), **A21** (Claude's memory store) and **C6** (reads
-`~/.claude/CLAUDE.md` and counts Claude hook denials). Every A-signal is in
-exactly one of the two lists: A15 runs everywhere, because each adapter renders
-a shell command, `git commit` included, as `Bash`. Pass `--signals` to widen
-or narrow it; the report always names the signals that ran and those skipped
-for lack of host evidence, because a clean result on a skipped signal is not a
-clean result.
+`skills/retro/scripts/host_registry.py` is the source of this list and of the
+host ids; the block above is its `DEFAULT_SIGNALS`, checked by
+`tests/test_signal_copies.py`. Excluded unless the source is Claude Code:
+**A5** (Claude tool names in `A5_PARALLELIZABLE_TOOLS`), **A10**
+(`<command-name>` reminder expansions), **A11** (the Read/Bash split and
+`bypassPermissions`), **A18** (Bash-only permission prefixes), **A21**
+(Claude's memory store) and **C6** (reads `~/.claude/CLAUDE.md` and counts
+Claude hook denials). Every A-signal is in exactly one of the two lists: A15
+runs everywhere, because each adapter renders a shell command, `git commit`
+included, as `Bash`. Pass `--signals` to widen or narrow it; the report always
+names the signals that ran and those skipped for lack of host evidence,
+because a clean result on a skipped signal is not a clean result.
 
 ## Schicht B — LLM Inference
 

@@ -446,7 +446,7 @@ uv run "${CLAUDE_SKILL_DIR}/scripts/t3code-transcript.py" \
   --db ~/.t3/userdata/statev2.sqlite --thread "$T3CODE_THREAD_ID" --match "$TOKEN" \
   > "$TF"
 uv run "${CLAUDE_SKILL_DIR}/scripts/detect-mechanical.py" \
-  --transcript-file "$TF" --signals "$SIGNALS" --output-format json
+  --transcript-file "$TF" --host t3 --output-format json
 ```
 
 `--native-refs` with the same `--db` and `--thread` lists the provider
@@ -454,9 +454,10 @@ sessions T3 bound to the thread, each with the provider's own id; the native
 transcript of a T3 thread is found through it, never by a phrase sweep
 (`review-command.md` Step 1).
 
-The database is opened `mode=ro`. `SIGNALS` is the non-Claude set of
-`friction-catalog.md` § Source-host coverage, since T3 records no Claude tool
-vocabulary. A Claude Code thread inside T3 also has its native JSONL: read it
+The database is opened `mode=ro`. `--host t3` runs the non-Claude set of
+`friction-catalog.md` § Source-host coverage (`host_registry.py`), since T3
+records no Claude tool vocabulary, and the report names the skipped signals. A
+Claude Code thread inside T3 also has its native JSONL: read it
 too when a finding needs a signal the gated set leaves out, and name both
 sources. `--transcript-file` also accepts a JSONL
 export of turn items. Running items carry no result and are not counted as

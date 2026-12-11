@@ -53,6 +53,18 @@ def load():
 find_copies = load()
 
 
+def load_registry():
+    path = REPO_ROOT / "skills" / "retro" / "scripts" / "host_registry.py"
+    spec = importlib.util.spec_from_file_location("host_registry", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+host_registry = load_registry()
+
+
 def named(path: Path) -> set[str]:
     return {signal for _, signal in find_copies.signal_mentions(read(path))}
 
@@ -102,6 +114,100 @@ class SignalCopies(unittest.TestCase):
         lines = set(NOT_ASSESSABLE.findall(read(COMMAND)))
         self.assertIn("B24", lines)
         self.assertEqual(lines, set(NOT_ASSESSABLE.findall(read(DONE))))
+
+
+class HostRegistry(unittest.TestCase):
+    """The registry is the source of the signal set the catalog documents."""
+
+    def setUp(self):
+        self.catalog = ROW.findall(read(CATALOG))
+
+    def test_the_catalog_block_is_the_registry_set(self):
+        section = read(CATALOG).split("### Source-host coverage", 1)[1]
+        block = re.search(r"```\n([A-Z0-9,]+)\n```", section)
+        self.assertIsNotNone(block, "no signal block in Source-host coverage")
+        self.assertEqual(tuple(block[1].split(",")), host_registry.DEFAULT_SIGNALS)
+
+    def test_every_a_signal_is_gated_or_runs_everywhere(self):
+        a_signals = {s for s in self.catalog if s[0] == "A"}
+        both = set(host_registry.DEFAULT_SIGNALS) & set(
+            host_registry.CLAUDE_ONLY_SIGNALS
+        )
+        self.assertEqual(both, set())
+        gated = set(host_registry.DEFAULT_SIGNALS) | set(
+            host_registry.CLAUDE_ONLY_SIGNALS
+        )
+        self.assertEqual(a_signals - gated, set())
+
+    def test_a_non_claude_host_runs_the_documented_set(self):
+        available = tuple(
+            host_registry.DEFAULT_SIGNALS + host_registry.CLAUDE_ONLY_SIGNALS
+        )
+        for host in host_registry.HOSTS:
+            with self.subTest(host=host):
+                expected = (
+                    available
+                    if host == "claude"
+                    else tuple(
+                        s for s in available if s in host_registry.DEFAULT_SIGNALS
+                    )
+                )
+                self.assertEqual(host_registry.signals_for(host, available), expected)
+
+    def test_no_host_states_every_signal(self):
+        available = tuple(
+            host_registry.DEFAULT_SIGNALS + host_registry.CLAUDE_ONLY_SIGNALS
+        )
+        self.assertEqual(host_registry.signals_for(None, available), available)
+        self.assertEqual(host_registry.skipped_for(None, available), ())
+
+    def test_the_docs_point_at_the_registry(self):
+        for path in (
+            CATALOG,
+            SKILL / "references" / "workflow.md",
+            SKILL / "references" / "review-command.md",
+        ):
+            with self.subTest(file=path.name):
+                self.assertIn("host_registry.py", read(path))
+
+    def test_every_host_has_a_unique_id_and_a_real_reader(self):
+        hosts = host_registry.HOSTS
+        self.assertEqual(len(hosts), len(set(hosts)))
+        self.assertTrue(set(host_registry.ENV_MARKERS) <= set(hosts))
+        self.assertEqual(set(host_registry.NATIVE_READERS), set(hosts))
+        scripts = REPO_ROOT / "skills" / "retro" / "scripts"
+        for host, reader in host_registry.NATIVE_READERS.items():
+            if reader is not None:
+                self.assertTrue((scripts / reader).is_file(), f"{host}: {reader}")
+
+
+class DestinationDocs(unittest.TestCase):
+    """GEMINI.md is documented as a pointer, and AGENTS.md stays the store."""
+
+    TAXONOMY = SKILL / "references" / "destination-taxonomy.md"
+    PROMOTE = SKILL / "references" / "promote-mode.md"
+
+    def row(self, number: int) -> str:
+        rows = [
+            line for line in read(self.TAXONOMY).splitlines() if line.startswith("| ")
+        ]
+        return next(line for line in rows if line.startswith(f"| {number} |"))
+
+    def test_the_project_rule_row_names_one_store(self):
+        row = self.row(2)
+        self.assertIn("`<project>/AGENTS.md`", row)
+        self.assertNotIn("GEMINI.md", row)
+
+    def test_gemini_md_is_a_pointer(self):
+        text = read(self.TAXONOMY)
+        section = text.split("### 2. `project-rule`", 1)[1].split("### 3.", 1)[0]
+        flat = " ".join(section.split())
+        self.assertIn("`<project>/GEMINI.md`", flat)
+        self.assertIn("points at `AGENTS.md`", flat)
+        self.assertIn("Write no rule into it", flat)
+
+    def test_promote_names_gemini_md_as_no_silo(self):
+        self.assertIn("`GEMINI.md`", read(self.PROMOTE))
 
 
 class FindCopies(unittest.TestCase):

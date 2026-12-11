@@ -16,7 +16,11 @@ mechanical friction candidates. Output is JSON, consumed by the LLM in Schicht B
 Usage:
     uv run detect-mechanical.py --transcript-file <path> [--output-format json]
     uv run detect-mechanical.py --transcript-file <path> --signals A1,A6,A17
+    uv run detect-mechanical.py --transcript-file <path> --host codex
     uv run detect-mechanical.py --transcript-file <path> --scan-since <ISO time>
+
+--host gates the signals that need Claude Code's own recording
+(host_registry.py); --signals wins over it.
 
 Signals implemented (Schicht A — full catalog):
     A1  Tool errors
@@ -87,6 +91,9 @@ def _load_sibling(filename: str):
 _masking = _load_sibling("mask-secrets.py")
 mask, squeeze = _masking.mask, _masking.squeeze
 fill_nested_result = _load_sibling("transcript-results.py").fill_nested_result
+_hosts = _load_sibling("host_registry.py")
+HOSTS = _hosts.HOSTS
+signals_for, skipped_for = _hosts.signals_for, _hosts.skipped_for
 
 # Line-start correction openers (EN + DE). Anchored so a mid-sentence "no" /
 # "nicht" inside ordinary prose does not trip the signal.
@@ -1479,9 +1486,22 @@ def signal_verbose_results(tool_uses) -> list[dict]:
     return out
 
 
+def _without_quotes(text: str) -> str:
+    """The user's own words: Markdown blockquote lines are dropped.
+
+    An adapter renders quoted earlier text as ``>`` lines (T3 Code's citation
+    replies, for one). That text is the assistant's, and a quoted "no, that's
+    wrong" is not a correction by the user.
+    """
+    return "\n".join(line for line in text.splitlines() if not line.lstrip().startswith(">"))
+
+
 def signal_user_corrections(user_texts) -> list[dict]:
     out = []
     for i, text in user_texts:
+        text = _without_quotes(text)
+        if not text.strip():
+            continue
         if CORRECTION_PATTERNS.search(text) or STRONG_CORRECTION_PHRASES.search(text):
             out.append(
                 {
@@ -2878,9 +2898,17 @@ def main() -> int:
     parser.add_argument("--transcript-file", required=True, type=Path)
     parser.add_argument("--output-format", choices=["json", "text"], default="json")
     parser.add_argument(
+        "--host",
+        choices=HOSTS,
+        help="Source host of the transcript. Gates the signals that need Claude "
+        "Code's own recording (host_registry.py); unset runs every signal. "
+        "--signals wins over it.",
+    )
+    parser.add_argument(
         "--signals",
-        default=",".join(SIGNAL_FUNCS.keys()),
-        help="Comma-separated signal IDs to run (default: all)",
+        default=None,
+        help="Comma-separated signal IDs to run (default: all, or the host's "
+        "set with --host)",
     )
     parser.add_argument(
         "--since-command",
@@ -2977,7 +3005,11 @@ def main() -> int:
     tool_uses = [use for use in all_tool_uses if events[use[0]]]
     bypass_from = bypass_permissions_from(all_events)
 
-    selected = {s.strip() for s in args.signals.split(",") if s.strip()}
+    if args.signals is not None:
+        selected = {s.strip() for s in args.signals.split(",") if s.strip()}
+    else:
+        selected = set(signals_for(args.host, tuple(SIGNAL_FUNCS)))
+    skipped = skipped_for(args.host, tuple(SIGNAL_FUNCS)) if args.signals is None else ()
     findings = []
     for sid, func in SIGNAL_FUNCS.items():
         if sid not in selected:
@@ -3048,6 +3080,12 @@ def main() -> int:
         "findings_total": len(findings),
         "findings": findings,
     }
+    if args.host is not None:
+        summary["host"] = args.host
+        summary["signals_run"] = sorted(selected)
+    if skipped:
+        summary["signals_skipped"] = list(skipped)
+        summary["signals_skipped_reason"] = "no host evidence on this source"
     if since_event is not None:
         summary["since_event"] = since_event
     if events_before is not None:
@@ -3061,6 +3099,10 @@ def main() -> int:
             f"Events: {summary['events_total']}  User msgs: {summary['user_messages']}  Tool uses: {summary['tool_uses']}"
         )
         print(f"Input format: {coverage['status']}")
+        if args.host is not None:
+            print(f"Host: {args.host}")
+        if skipped:
+            print(f"Signals skipped (no host evidence): {','.join(skipped)}")
         if events_before is not None:
             print(
                 f"--scan-since {summary['scan_since']}: "

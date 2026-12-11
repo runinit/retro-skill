@@ -17,6 +17,7 @@ from pathlib import Path
 from transcript_helpers import ROOT, SCRIPTS, blocks, detect, load_script, read_jsonl
 
 SCRIPT = SCRIPTS / "t3code-transcript.py"
+registry = load_script("host_registry.py")
 #: Redacted items of real T3 threads (v0.1.16-nightly.20261210.6030): ids,
 #: timestamps, statuses and output shapes as T3 wrote them; commands, paths
 #: and prose replaced.
@@ -283,6 +284,32 @@ class CitationReplyTest(unittest.TestCase):
         raw = f"Before. {CITATION_REPLY['text']} After."
         self.assertEqual(adapter._typed_text(raw), "Before. plan and fix After.")
 
+    def test_the_quoted_passage_alone_is_no_user_correction(self) -> None:
+        # The quoted passage is assistant text: A6 must not read it as a
+        # correction by the user, even when it reads like one.
+        quoted = dict(
+            CITATION_REPLY,
+            text=CITATION_REPLY["text"].replace(
+                "Gaps+found+along+the+way%2C+not+fixed", "no%2C+that%27s+wrong"
+            ),
+        )
+        report = detect(
+            list(adapter.render([*fixture(), quoted], "")), "--signals", "A6"
+        )
+        self.assertEqual(report["findings"], [])
+        # The same words typed as the comment do count: the guard is the quote
+        # prefix, not a detector that never runs on this input.
+        typed = dict(
+            quoted,
+            text=quoted["text"].replace(
+                "comment=plan+and+fix", "comment=no%2C+that%27s+wrong"
+            ),
+        )
+        report = detect(
+            list(adapter.render([*fixture(), typed], "")), "--signals", "A6"
+        )
+        self.assertEqual([f["signal"] for f in report["findings"]], ["A6"])
+
 
 class ChildAndErrorTest(unittest.TestCase):
     def setUp(self) -> None:
@@ -481,6 +508,35 @@ class CommandLineTest(unittest.TestCase):
     def test_cli_needs_a_source(self) -> None:
         result = self.run_cli()
         self.assertEqual(result.returncode, 2)
+
+
+class HostGatingTest(unittest.TestCase):
+    """--host selects the signal set the registry defines."""
+
+    def setUp(self) -> None:
+        self.lines = list(adapter.render(fixture(), ""))
+
+    def test_a_non_claude_host_names_the_skipped_signals(self) -> None:
+        report = detect(self.lines, "--host", "t3")
+        self.assertEqual(report["host"], "t3")
+        self.assertEqual(report["signals_skipped"], list(registry.CLAUDE_ONLY_SIGNALS))
+        self.assertEqual(report["signals_run"], sorted(registry.DEFAULT_SIGNALS))
+
+    def test_the_claude_host_runs_everything(self) -> None:
+        report = detect(self.lines, "--host", "claude")
+        self.assertEqual(report["host"], "claude")
+        self.assertNotIn("signals_skipped", report)
+        self.assertIn("A5", report["signals_run"])
+
+    def test_signals_override_the_host(self) -> None:
+        report = detect(self.lines, "--host", "t3", "--signals", "A1")
+        self.assertEqual(report["signals_run"], ["A1"])
+        self.assertNotIn("signals_skipped", report)
+
+    def test_no_host_keeps_every_signal(self) -> None:
+        report = detect(self.lines)
+        self.assertNotIn("host", report)
+        self.assertNotIn("signals_skipped", report)
 
 
 if __name__ == "__main__":

@@ -939,6 +939,24 @@ class TestSchichtA(unittest.TestCase):
         evs = [user_msg("Bitte den Cache leeren und die Seite neu bauen")]
         self.assert_not_signal(evs, "A6")
 
+    def test_A6_quoted_text_is_not_a_correction(self):
+        # A quote reply renders the earlier text as ">" lines. Quoted words are
+        # the assistant's, even when they read like a correction.
+        evs = [user_msg("> no, that's wrong\n\nlooks fine to me")]
+        self.assert_not_signal(evs, "A6")
+
+    def test_A6_the_comment_after_a_quote_still_counts(self):
+        evs = [user_msg("> looks fine\n\nno, that's wrong")]
+        self.assert_signal(evs, "A6")
+
+    def test_A6_an_all_caps_quote_does_not_fire(self):
+        evs = [user_msg("> THIS APPROACH IS COMPLETELY BROKEN\n\nok")]
+        self.assert_not_signal(evs, "A6")
+
+    def test_A6_a_quote_only_message_is_skipped(self):
+        evs = [user_msg("> no, that's wrong")]
+        self.assert_not_signal(evs, "A6")
+
     def test_A7_prompt_repetition(self):
         evs = [
             user_msg("please run the tests now"),

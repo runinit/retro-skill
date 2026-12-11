@@ -37,7 +37,9 @@ defines, in priority order: **canonical-source › skill-update › project-rule
 and the scope-escalation rule in `classification-heuristic.md`. A note whose
 substance is a fact owned outside the agent system (upstream docs, code, a
 schema) promotes to that owner; the skill keeps at most a reference plus the
-agent-specific delta.
+agent-specific delta. A host's own instruction file (`GEMINI.md` for Gemini and
+Antigravity) is neither a silo nor a store: it holds a pointer to `AGENTS.md`
+and nothing to promote (see `destination-taxonomy.md` § 2).
 
 ## What the scanner reads (and excludes)
 

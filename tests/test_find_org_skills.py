@@ -500,5 +500,40 @@ def _run_main(home: Path, fmt: str) -> str:
     return buf.getvalue()
 
 
+class HostDetection(unittest.TestCase):
+    """--host auto reads the markers of host_registry.py, in its precedence."""
+
+    def detect(self, environ, **hints):
+        return fos.detect_host(dict(environ), **hints)
+
+    def test_no_marker_is_claude(self):
+        self.assertEqual(self.detect({}), "claude")
+
+    def test_each_marker_selects_its_host(self):
+        self.assertEqual(self.detect({"CODEX_THREAD_ID": "t"}), "codex")
+        self.assertEqual(self.detect({"T3CODE_THREAD_ID": "t"}), "t3")
+
+    def test_a_codex_home_alone_is_no_marker(self):
+        # CODEX_HOME is a persistent user variable, not a per-session one.
+        self.assertEqual(self.detect({"CODEX_HOME": "/x"}), "claude")
+
+    def test_an_explicit_home_wins_over_a_marker(self):
+        self.assertEqual(
+            self.detect(
+                {"T3CODE_THREAD_ID": "t", "CODEX_THREAD_ID": "c"},
+                claude_home_given=True,
+            ),
+            "claude",
+        )
+        self.assertEqual(
+            self.detect({"T3CODE_THREAD_ID": "t"}, codex_home_given=True), "codex"
+        )
+
+    def test_codex_wins_over_t3(self):
+        self.assertEqual(
+            self.detect({"T3CODE_THREAD_ID": "t", "CODEX_THREAD_ID": "c"}), "codex"
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -58,6 +58,14 @@ import sys
 from pathlib import Path
 from typing import Any
 
+# This script's own directory is on sys.path when it runs; the tests load it by
+# path, so they add scripts/ themselves.
+try:
+    from host_registry import detect_host
+except ImportError:  # pragma: no cover - only when loaded outside its directory
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from host_registry import detect_host
+
 
 def _load_json(path: Path) -> Any | None:
     try:
@@ -620,17 +628,11 @@ def main() -> int:
 
     host = args.host
     if host == "auto":
-        # CODEX_THREAD_ID is set per Codex session and T3CODE_THREAD_ID per T3
-        # Code session. CODEX_HOME is a persistent user variable and may be
-        # exported on a host running another agent.
-        host = (
-            "claude"
-            if args.claude_home
-            else "codex"
-            if args.codex_home or os.environ.get("CODEX_THREAD_ID")
-            else "t3"
-            if os.environ.get("T3CODE_THREAD_ID")
-            else "claude"
+        # The markers and their precedence live in host_registry.py.
+        host = detect_host(
+            dict(os.environ),
+            claude_home_given=args.claude_home is not None,
+            codex_home_given=args.codex_home is not None,
         )
     if host == "t3":
         skills = collect_t3(Path.home())

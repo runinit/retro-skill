@@ -65,7 +65,8 @@ QUOTE REPLIES. A reply that quotes earlier text is stored as a
 the user typed (``comment``). The rendered message shows the quote as ``>``
 lines followed by the comment; ``--match`` and the human-text check read only
 the typed words, so a phrase the assistant wrote and the user quoted is not
-taken for the user's.
+taken for the user's. The mechanical pre-pass drops ``>`` lines before A6, so
+a quoted correction is not counted as one.
 
 REFUSALS. Exit 2 when the file holds no T3 activity, when ``--match`` does not
 occur in a human message, or when tool calls were seen and none rendered.
