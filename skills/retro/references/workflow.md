@@ -651,18 +651,18 @@ and Done skip that location step in Phase 1, so they locate it here; when no
 transcript of this session can be found, Phase 11 is skipped and says so in one
 deviation line, like any other skipped phase.
 
-`--since-command retro` blanks every event before the last `/retro`
+`--since-command retro` blanks every event before the last `/retro` or `$retro`
 invocation and keeps the turn numbers. An invocation counts only at the start
 of a user message: Claude Code's expansion (plugin namespaces such as
-`/retro:retro` included) or the typed `/retro` a Codex transcript carries; a
-message that quotes or mentions the command does not move the start. The
-agent's own `Skill` call of `retro` or `retro:retro` counts too: a trigger
-phrase starts Done mode that way, without command tags. Exit 2
-means no list to read — no `/retro` ran, the name was refused, or the
-transcript is unsupported (that one prints `"findings": []` with
-`"findings_total": null`). Read an empty list as "none found" only after exit
-0 and a supported `coverage.status`. Keep only the errors whose call ran a
-retro script or read its output; drop the materialization work.
+`/retro:retro` included) or the typed `/retro` / `$retro` a Codex, T3 Code, or
+Antigravity transcript carries; a message that quotes or mentions the command
+does not move the start. The agent's own `Skill` call of `retro` or
+`retro:retro` counts too: a trigger phrase starts Done mode that way, without
+command tags. Exit 2 means no list to read — neither `/retro` nor `$retro` ran,
+the name was refused, or the transcript is unsupported (that one prints
+`"findings": []` with `"findings_total": null`). Read an empty list as "none
+found" only after exit 0 and a supported `coverage.status`. Keep only the errors
+whose call ran a retro script or read its output; drop the materialization work.
 
 **Three closed questions**, each answered from the transcript, never from
 recollection:
