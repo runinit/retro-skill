@@ -121,6 +121,12 @@ BOT_ATTRIBUTION = re.compile(
     r"(Generated with Claude|Co-Authored-By:\s*Claude|🤖)",
     re.IGNORECASE,
 )
+# The body of each heredoc, the shape of a commit message written with
+# `git commit -F - <<'EOF'`. HEREDOC above strips them; this keeps them.
+_HEREDOC_MESSAGE = re.compile(
+    r"<<-?\s*['\"]?(?P<end>\w+)['\"]?[^\n]*\n(?P<body>.*?)^(?P=end)$",
+    re.DOTALL | re.MULTILINE,
+)
 # No bare "is now": over 299 stored transcripts (2026-12-09) it matched 1274 tool
 # results and none was a deprecation. It caught a hook's denial text ("so it is now
 # a gate"), a forge's rename notice on every push, prose in PR bodies and git's
@@ -1493,7 +1499,9 @@ def _without_quotes(text: str) -> str:
     replies, for one). That text is the assistant's, and a quoted "no, that's
     wrong" is not a correction by the user.
     """
-    return "\n".join(line for line in text.splitlines() if not line.lstrip().startswith(">"))
+    return "\n".join(
+        line for line in text.splitlines() if not line.lstrip().startswith(">")
+    )
 
 
 def signal_user_corrections(user_texts) -> list[dict]:
@@ -1829,12 +1837,32 @@ def signal_main_branch_work(tool_uses) -> list[dict]:
 
 
 def signal_bot_attribution(tool_uses) -> list[dict]:
+    """A commit made this session whose message carries a bot attribution.
+
+    The tool input is the whole shell program, `git add … && git commit -F -
+    <<'EOF' … EOF` included, so matching the attribution anywhere in it flagged
+    a commit whose message was fine: in one session (2026-12-11) a commit
+    written with CommandCodeBot read as Claude because another heredoc in the
+    same command quoted an older commit's trailer. Only a heredoc that follows
+    `git commit` is the message git commits, and it is judged alone; with no
+    such heredoc the command is judged with the other heredoc bodies removed."""
     out = []
     for i, name, inp, result, is_error in tool_uses:
         if name != "Bash":
             continue
         cmd = inp.get("command", "")
-        if GIT_COMMIT.search(cmd) and BOT_ATTRIBUTION.search(cmd):
+        if not GIT_COMMIT.search(cmd):
+            continue
+        messages, after = [], 0
+        for match in _HEREDOC_MESSAGE.finditer(cmd):
+            if GIT_COMMIT.search(cmd[after : match.start()]):
+                messages.append(match["body"])
+            after = match.end()
+        if messages:
+            flagged = any(BOT_ATTRIBUTION.search(body) for body in messages)
+        else:
+            flagged = bool(BOT_ATTRIBUTION.search(HEREDOC.sub(" ", cmd)))
+        if flagged:
             out.append(
                 {
                     "signal": "A15",
@@ -3009,7 +3037,9 @@ def main() -> int:
         selected = {s.strip() for s in args.signals.split(",") if s.strip()}
     else:
         selected = set(signals_for(args.host, tuple(SIGNAL_FUNCS)))
-    skipped = skipped_for(args.host, tuple(SIGNAL_FUNCS)) if args.signals is None else ()
+    skipped = (
+        skipped_for(args.host, tuple(SIGNAL_FUNCS)) if args.signals is None else ()
+    )
     findings = []
     for sid, func in SIGNAL_FUNCS.items():
         if sid not in selected:
