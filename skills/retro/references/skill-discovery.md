@@ -3,6 +3,15 @@
 
 # Skill Discovery
 
+## Hosts
+
+`find-org-skills.py --host auto` (the default) picks the host from
+`host_registry.py`: an explicit `--claude-home` wins, then a Codex session or
+`--codex-home`, then a T3 Code session (`T3CODE_THREAD_ID`), else Claude Code.
+Pass `--host claude|codex|t3` to name it. The other hosts (opencode,
+Antigravity, Pi, Muse) have no discovery reader of their own yet and fall back
+to the Claude reader, which is what they read today.
+
 ## Codex hosts
 
 Run `uv run <skill-dir>/scripts/find-org-skills.py --host codex`. The directory
