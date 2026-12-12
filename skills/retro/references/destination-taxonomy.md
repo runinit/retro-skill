@@ -53,6 +53,13 @@ file**, `~/.claude/CLAUDE.md`. Append a short, titled rule:
 <1-2 sentences: what to do and why. State the trigger and the action.>
 ```
 
+**Host caveat.** This path is Claude Code's global file. On another host it is
+not loaded, so a personal rule there goes into that host's own global file
+(`~/.agents/AGENTS.md` for the shared agents directory, `GEMINI.md` for Gemini
+and Antigravity) or into the project's `AGENTS.md` when it is not personal. The
+same rule is never copied into several of them: name the host in the rule and
+keep one home (see the pointer rule under `project-rule`).
+
 **Do NOT** write to `~/.claude/projects/<slug>/memory/`. That directory is
 **cwd-scoped** — a file written there while working in `~/p/foo` is only
 recalled when the cwd resolves to that same project slug, so it is *not* a
