@@ -10,6 +10,16 @@ cwd-scoped memory files Claude Code's default memory behaviour writes to
 destination and drains the source — turning the "never project-local memory"
 rule from a *going-forward* policy into an action you can run on the backlog.
 
+**Host scope:** Promote is Claude-only by default, because it reads Claude
+Code's memory store. On another host (T3 Code, Codex, Antigravity, Pi, Muse)
+pass `--memory-root` to scan that agent's store instead. The scanner reads
+only the layout Claude Code uses: `--memory-root` names a directory holding one
+`<slug>/memory/` directory per project, and `--project <slug>` narrows to one of
+them. A directory that holds the notes (or a `MEMORY.md`) directly is not
+scanned: when it is itself named `memory`, give its grandparent; otherwise
+report the store as not covered. Without `--memory-root`, the run reads
+`~/.claude/projects` and says so in its report.
+
 It is a new **front-end** for the existing pipeline, not a new pipeline: it
 replaces Phases 1–3 (transcript detection) with a filesystem inventory and
 reuses Phases 4–10 (classify → check mandate → materialize → report), except
@@ -27,7 +37,9 @@ defines, in priority order: **canonical-source › skill-update › project-rule
 and the scope-escalation rule in `classification-heuristic.md`. A note whose
 substance is a fact owned outside the agent system (upstream docs, code, a
 schema) promotes to that owner; the skill keeps at most a reference plus the
-agent-specific delta.
+agent-specific delta. A host's own instruction file (`GEMINI.md` for Gemini and
+Antigravity) is neither a silo nor a store: it holds a pointer to `AGENTS.md`
+and nothing to promote (see `destination-taxonomy.md` § 2).
 
 ## What the scanner reads (and excludes)
 

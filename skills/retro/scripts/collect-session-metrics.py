@@ -199,7 +199,9 @@ def _embedded_summary(value: Any) -> dict[str, Any]:
     return copy.deepcopy(value)
 
 
-def collect(rows: list[dict[str, Any]]) -> dict[str, Any]:
+def collect(
+    rows: list[dict[str, Any]], source_path: Path | None = None
+) -> dict[str, Any]:
     """Normalize one transcript; unknown facts stay null, not inferred."""
     rows = [row for row in rows if isinstance(row, dict)]
     # The adapter retains this exact summary on an ordinary message event.
@@ -208,6 +210,11 @@ def collect(rows: list[dict[str, Any]]) -> dict[str, Any]:
         if len(embedded) != 1:
             raise ValueError("multiple embedded metrics summaries; scope unresolved")
         return _embedded_summary(embedded[0])
+    from sibling_loader import load_sibling
+
+    antigravity = load_sibling(__file__, "antigravity-transcript.py")
+    if antigravity.is_antigravity_rows(rows):
+        return antigravity._collect_metrics(rows, source_path)
     stamps = [
         stamp for row in rows if (stamp := _time(row.get("timestamp"))) is not None
     ]
@@ -361,7 +368,7 @@ def main() -> None:
             ]
             if not rows or not all(isinstance(row, dict) for row in rows):
                 raise ValueError(f"no transcript objects: {path}")
-            report = collect(rows)
+            report = collect(rows, source_path=path)
             session_id = report["provenance"]["session_id"]
             if isinstance(session_id, str) and session_id:
                 if session_id in session_ids:

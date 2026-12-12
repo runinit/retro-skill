@@ -1,6 +1,6 @@
 {
   "name": "retro",
-  "version": "3.9.1",
+  "version": "3.10.0",
   "description": "LLM-driven session retrospection. Detects friction in agent sessions and materializes learnings into correct destinations (personal rules, project rules, skill PRs, checkpoints, harness artefacts).",
   "author": {
     "name": "Lufox Digital GmbH",

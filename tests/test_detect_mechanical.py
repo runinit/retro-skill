@@ -939,6 +939,48 @@ class TestSchichtA(unittest.TestCase):
         evs = [user_msg("Bitte den Cache leeren und die Seite neu bauen")]
         self.assert_not_signal(evs, "A6")
 
+    def test_A6_quoted_text_is_not_a_correction(self):
+        # A quote reply renders the earlier text as ">" lines. Quoted words are
+        # the assistant's, even when they read like a correction.
+        evs = [user_msg("> no, that's wrong\n\nlooks fine to me")]
+        self.assert_not_signal(evs, "A6")
+
+    def test_A6_the_comment_after_a_quote_still_counts(self):
+        evs = [user_msg("> looks fine\n\nno, that's wrong")]
+        self.assert_signal(evs, "A6")
+
+    def test_A6_an_all_caps_quote_does_not_fire(self):
+        evs = [user_msg("> THIS APPROACH IS COMPLETELY BROKEN\n\nok")]
+        self.assert_not_signal(evs, "A6")
+
+    def test_A6_a_quote_only_message_is_skipped(self):
+        evs = [user_msg("> no, that's wrong")]
+        self.assert_not_signal(evs, "A6")
+
+    def test_A15_reads_the_commit_message_not_the_whole_program(self):
+        # The heredoc is what git commits; an older commit's trailer quoted in
+        # another heredoc of the same command is not this commit's.
+        clean = (
+            "git add a.py && git commit -q -F - <<'EOF'\n"
+            "fix(x): y\n\nCo-authored-by: CommandCodeBot <bot@example.com>\nEOF\n"
+            "git log -1 --format=%B 6d8f314 | head -5; cat <<'OLD'\n"
+            "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\nOLD"
+        )
+        self.assert_not_signal(
+            tool_use_pair("c1", "Bash", {"command": clean}, ""), "A15"
+        )
+        attributed = (
+            "git add a.py && git commit -q -F - <<'EOF'\n"
+            "fix(x): y\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\nEOF"
+        )
+        self.assert_signal(
+            tool_use_pair("c2", "Bash", {"command": attributed}, ""), "A15"
+        )
+
+    def test_A15_still_reads_a_commit_without_a_heredoc(self):
+        cmd = "git commit -m 'x\n\nGenerated with Claude Code'"
+        self.assert_signal(tool_use_pair("c3", "Bash", {"command": cmd}, ""), "A15")
+
     def test_A7_prompt_repetition(self):
         evs = [
             user_msg("please run the tests now"),

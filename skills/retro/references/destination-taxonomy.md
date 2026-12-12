@@ -53,6 +53,13 @@ file**, `~/.claude/CLAUDE.md`. Append a short, titled rule:
 <1-2 sentences: what to do and why. State the trigger and the action.>
 ```
 
+**Host caveat.** This path is Claude Code's global file. On another host it is
+not loaded, so a personal rule there goes into that host's own global file
+(`~/.agents/AGENTS.md` for the shared agents directory, `GEMINI.md` for Gemini
+and Antigravity) or into the project's `AGENTS.md` when it is not personal. The
+same rule is never copied into several of them: name the host in the rule and
+keep one home (see the pointer rule under `project-rule`).
+
 **Do NOT** write to `~/.claude/projects/<slug>/memory/`. That directory is
 **cwd-scoped** — a file written there while working in `~/p/foo` is only
 recalled when the cwd resolves to that same project slug, so it is *not* a
@@ -72,6 +79,14 @@ same form as above. Do not create `<project>/CLAUDE.md` or
 A repository document that `AGENTS.md` links, or that a configured agent loads
 (a review guide its review agent reads), is part of that store: moving a rule
 there is still `project-rule`.
+
+**Other agents' instruction files are pointers, never a second store.** On a
+host whose agent loads its own file name (Gemini and Antigravity read
+`GEMINI.md`), ensure `<project>/GEMINI.md` exists and holds one line that points
+at `AGENTS.md` (for example `See AGENTS.md for the project rules.`). Write no
+rule into it: a copied rule drifts from its original, the failure the catalog's
+copy check exists for. The pointer is its only content, and `AGENTS.md` stays
+where the rule lives.
 
 **Decision records.** A decision — what was chosen, what was ruled out and
 why — is a `project-rule` too. Its place is the one the root `AGENTS.md`

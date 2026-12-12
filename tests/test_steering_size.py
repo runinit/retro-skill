@@ -62,7 +62,7 @@ class SteeringSizeTest(unittest.TestCase):
         r = self.run_main("--repo", str(self.repo))
         self.assertEqual(
             [Path(f["path"]).name for f in r["files"]],
-            ["AGENTS.md", "CLAUDE.md", "CLAUDE.md", "AGENTS.md"],
+            ["AGENTS.md", "CLAUDE.md", "CLAUDE.md", "AGENTS.md", "AGENTS.md"],
         )
         agents = self.entry(r, self.repo / "AGENTS.md")
         self.assertEqual((agents["lines"], agents["bytes"]), (3, 10))
@@ -76,8 +76,13 @@ class SteeringSizeTest(unittest.TestCase):
 
     def test_without_repo_only_global_files(self):
         r = self.run_main()
-        self.assertEqual(len(r["files"]), 2)
+        self.assertEqual(len(r["files"]), 3)
         self.assertTrue(all(not f["exists"] for f in r["files"]))
+
+    def test_shared_agents_root_is_measured(self):
+        self.write(self.home / ".agents" / "AGENTS.md", "shared rule\n")
+        r = self.run_main()
+        self.assertEqual(self.entry(r, self.home / ".agents" / "AGENTS.md")["lines"], 1)
 
     def test_claude_md_that_imports_agents_md(self):
         self.write(self.repo / "AGENTS.md", "rules\n")

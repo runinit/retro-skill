@@ -21,6 +21,11 @@ On Codex, reads `codex plugin list --json` plus standalone skills in
 plugin version; a CLI that cannot be read is reported as standalone-only, and a
 CLI answer with a warning on stderr as partial-cli, not a complete catalogue.
 
+On T3 Code, keeps no catalogue of its own: reads the union of the skill roots
+of the agents it runs (`~/.agents/skills`, `~/.codex/skills`, `~/.claude/skills`,
+`~/.config/opencode/skills`, `~/.gemini/config/skills`). `T3CODE_THREAD_ID`
+selects it under `--host auto`.
+
 Two descriptions exist for a skill, written for two readers. The catalogue
 `description` is a listing summary for a human browsing plugins. The
 `description` in the skill's own SKILL.md frontmatter is the routing text an
@@ -38,7 +43,7 @@ Code, so no network or `gh` auth is required. Generic by design: it reads
 whatever marketplaces are configured, never a hardcoded org.
 
 Usage:
-    uv run find-org-skills.py [--host auto|claude|codex] \
+    uv run find-org-skills.py [--host auto|claude|codex|t3] \
         [--claude-home PATH | --codex-home PATH] [--output-format json|text]
 """
 
@@ -52,6 +57,14 @@ import subprocess
 import sys
 from pathlib import Path
 from typing import Any
+
+# This script's own directory is on sys.path when it runs; the tests load it by
+# path, so they add scripts/ themselves.
+try:
+    from host_registry import detect_host
+except ImportError:  # pragma: no cover - only when loaded outside its directory
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from host_registry import detect_host
 
 
 def _load_json(path: Path) -> Any | None:
@@ -424,6 +437,46 @@ def collect_codex(
     coverage: str = "native-cli-and-local-skills",
 ) -> list[dict[str, Any]]:
     """Native CLI catalogue plus standalone skills; never guess cache versions."""
+    return _collect_codex(
+        codex_home,
+        plugins,
+        user_home,
+        coverage,
+        "codex",
+        (
+            (codex_home / "skills", ("*/SKILL.md", ".system/*/SKILL.md")),
+            (user_home / ".agents" / "skills", ("*/SKILL.md",)),
+        ),
+    )
+
+
+def collect_t3(user_home: Path) -> list[dict[str, Any]]:
+    """Every skill the agents T3 Code runs can see, from their own roots.
+
+    T3 Code drives several providers and keeps no skill catalogue of its own,
+    so the union of the providers' skill directories is the honest answer;
+    a provider T3 has not configured simply contributes nothing.
+    """
+    roots = (
+        (user_home / ".agents" / "skills", ("*/SKILL.md",)),
+        (user_home / ".codex" / "skills", ("*/SKILL.md", ".system/*/SKILL.md")),
+        (user_home / ".claude" / "skills", ("*/SKILL.md",)),
+        (user_home / ".config" / "opencode" / "skills", ("*/SKILL.md",)),
+        (user_home / ".gemini" / "config" / "skills", ("*/SKILL.md",)),
+    )
+    return _collect_codex(
+        user_home / ".codex", {}, user_home, "local-skills", "t3", roots
+    )
+
+
+def _collect_codex(
+    codex_home: Path,
+    plugins: dict[str, Any],
+    user_home: Path,
+    coverage: str,
+    marketplace: str,
+    skill_roots: tuple[tuple[Path, tuple[str, ...]], ...],
+) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     seen: set[Path] = set()
 
@@ -459,7 +512,7 @@ def collect_codex(
                 "description_source": "skill",
                 "catalogue_description": text(plugin.get("description")),
                 "repo_url": _repo_url(plugin.get("source")),
-                "marketplace": text(plugin.get("marketplaceName")) or "codex",
+                "marketplace": text(plugin.get("marketplaceName")) or marketplace,
                 "category": text(plugin.get("category")),
                 "installed": plugin.get("installed", True),
                 "path": str(path),
@@ -507,7 +560,8 @@ def collect_codex(
                         "description_source": "catalogue",
                         "catalogue_description": text(entry.get("description")),
                         "repo_url": _repo_url(source),
-                        "marketplace": text(entry.get("marketplaceName")) or "codex",
+                        "marketplace": text(entry.get("marketplaceName"))
+                        or marketplace,
                         "category": text(entry.get("category")),
                         "installed": entry["installed"],
                         "coverage": coverage,
@@ -515,11 +569,7 @@ def collect_codex(
                 )
     # One level deep, as the Claude reader reads `skills/*/SKILL.md`: a skill
     # may ship a SKILL.md template in its own assets, which is not a skill.
-    # Codex keeps its bundled skills in `<codex-home>/skills/.system/`.
-    for root, patterns in (
-        (codex_home / "skills", ("*/SKILL.md", ".system/*/SKILL.md")),
-        (user_home / ".agents" / "skills", ("*/SKILL.md",)),
-    ):
+    for root, patterns in skill_roots:
         for pattern in patterns:
             for path in sorted(root.glob(pattern)):
                 add(path)
@@ -568,7 +618,9 @@ def codex_catalogue(codex_home: Path, user_home: Path) -> list[dict[str, Any]]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--host", choices=("auto", "claude", "codex"), default="auto")
+    parser.add_argument(
+        "--host", choices=("auto", "claude", "codex", "t3"), default="auto"
+    )
     parser.add_argument("--claude-home", type=Path)
     parser.add_argument("--codex-home", type=Path)
     parser.add_argument("--output-format", choices=["json", "text"], default="json")
@@ -576,24 +628,22 @@ def main() -> int:
 
     host = args.host
     if host == "auto":
-        # CODEX_THREAD_ID is set per Codex session. CODEX_HOME is a persistent
-        # user variable and may be exported on a host running Claude Code.
-        host = (
-            "claude"
-            if args.claude_home
-            else "codex"
-            if args.codex_home or os.environ.get("CODEX_THREAD_ID")
-            else "claude"
+        # The markers and their precedence live in host_registry.py.
+        host = detect_host(
+            dict(os.environ),
+            claude_home_given=args.claude_home is not None,
+            codex_home_given=args.codex_home is not None,
         )
-    skills = (
-        codex_catalogue(
+    if host == "t3":
+        skills = collect_t3(Path.home())
+    elif host == "codex":
+        skills = codex_catalogue(
             args.codex_home
             or Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex"))),
             Path.home(),
         )
-        if host == "codex"
-        else collect(args.claude_home or Path.home() / ".claude")
-    )
+    else:
+        skills = collect(args.claude_home or Path.home() / ".claude")
 
     if args.output_format == "text":
         if not skills:

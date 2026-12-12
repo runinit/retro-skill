@@ -1609,11 +1609,16 @@ def _items_from_args(
     if args.transcript_file:
         if not args.transcript_file.is_file():
             raise ValueError(f"no such transcript: {args.transcript_file}")
+        # Refuses a file no reader recognises; names the T3 child threads
+        # whose PRs and issues are not in this transcript.
+        children = scope.transcript_contents(args.transcript_file)
         data = scope.scan_transcripts(
             scope.session_transcripts(args.transcript_file), gitlab_host, cutoff
         )
         transcripts = data["transcripts_read"]
         skipped = _scan_skipped(data, cutoff)
+        if children:
+            skipped["child_threads_not_read"] = children
         prs, unresolved, failures, urls = resolve_review_thread_writes(
             data["review_thread_writes"], data["unresolved_forge_commands"], run
         )
@@ -1740,7 +1745,12 @@ def main(argv: list[str]) -> int:
     result["transcripts"] = [_masking.mask(str(p)) for p in transcripts]
     # What --scan-since left unread: the files, and the events in files read.
     result.update(skipped)
-    result["complete"] = result["complete"] and not unresolved
+    # An unread child thread may hold PRs the session wrote to.
+    result["complete"] = (
+        result["complete"]
+        and not unresolved
+        and not result.get("child_threads_not_read")
+    )
     if args.output_format == "json":
         print(json.dumps(result, indent=2, default=str))
     else:

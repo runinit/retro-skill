@@ -7,16 +7,19 @@ license: "(MIT AND CC-BY-SA-4.0). See LICENSE-MIT and LICENSE-CC-BY-SA-4.0"
 compatibility: "Requires uv (runs the scripts on Python 3.11 or later), jq, and gh and/or glab (PR creation)."
 metadata:
   author: Lufox Digital GmbH
-  version: "3.9.1"
+  version: "3.10.0"
   repository: https://github.com/lufox-digital/retro-skill
 allowed-tools: Bash(bash ${CLAUDE_SKILL_DIR}/scripts/*) Bash(${CLAUDE_SKILL_DIR}/scripts/*) Bash(uv run ${CLAUDE_SKILL_DIR}/scripts/*) Bash(gh:*) Bash(glab:*) Bash(git:*) Bash(find:*) Bash(grep:*) Bash(jq:*) Read Write Edit Glob Grep Task
 ---
 
 # Retro — LLM-driven Session Retrospection
 
-On Codex, resolve script paths from this loaded skill directory and use the
+`${CLAUDE_SKILL_DIR}` and `${CLAUDE_PLUGIN_ROOT}` are Claude Code variables. On
+any other host (Codex, T3 Code, Antigravity, OpenCode, Pi, Muse) resolve script
+paths from this loaded skill directory instead. On Codex, also use the
 native discovery reader (`find-org-skills.py --host codex`), not Claude cache
-paths. Host selection and coverage limits: `references/skill-discovery.md`.
+paths; under T3 Code, `find-org-skills.py` selects the T3 host by
+`T3CODE_THREAD_ID`. Host selection and coverage limits: `references/skill-discovery.md`.
 
 Improve accepted task completion at the required quality within economically
 feasible time and cost, across models, knowledge, tools and environment. One
@@ -53,6 +56,12 @@ decisions. Process critique grants no new authority.
   what is structurally absent is N/A with its reason** — a ⏸ nobody can close
   makes the whole table get skipped. Say **done** when every row is ✅ or N/A.
   See `references/done-mode.md`.
+- **`/retro-review`** (read-only) — review one session on any host and return
+  findings with their coverage gaps; writes nothing. Selects the session (T3
+  thread, provider session or explicit id) and the best transcript source
+  (T3 Code activity first under T3 Code, the provider's native reader otherwise),
+  runs the pre-pass with the signals the source supports, and classifies what
+  it finds without materializing it. See `references/review-command.md`.
 - **Auto** — optional SessionEnd hook, off by default. It is plugin-level, not
   part of this skill directory: `hooks/session-end.json` at the repository root
   (see README, "Optional auto-trigger").
@@ -170,4 +179,5 @@ processes or worktrees.
 | `references/promote-mode.md` | Promote: materialize-then-drain |
 | `references/done-mode.md` | Done: eight-gate finish check |
 | `references/project-harness-inspection.md` | Rule purpose, environment and session signals |
+| `references/review-command.md` | `/retro-review`: read-only review on any host |
 | `references/workflow.md` | All modes + phase selection |

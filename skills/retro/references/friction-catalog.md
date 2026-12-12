@@ -47,7 +47,7 @@ Fast, deterministic, regex/count-based, with Bash syntax parsing for A20 polling
 | A3 | Tool output verbosity | `len(tool_result) > X` without subsequent filter | Token waste, wrong tool (cat vs head, full Read vs Range) |
 | A4 | Tool call count vs task | Total tool calls / user messages ratio above threshold | Inefficiency for simple task |
 | A5 | Sequential vs parallel | Multiple independent calls serial in separate blocks | Performance waste |
-| A6 | User correction phrases | Line-start openers (EN + DE: `no\|nope\|stop\|don't\|wrong\|nein\|nicht\|falsch\|quatsch\|warum\|wieso\|manno` …) **plus** curated mid-line DE phrases (`raus damit`, `endlich mal`, `so nicht`, `mach … selber`, `sei genau` …), ALL CAPS, `!!!` | Classic friction — DE speakers correct mid-sentence, which line-anchored EN openers miss |
+| A6 | User correction phrases | Line-start openers (EN + DE: `no\|nope\|stop\|don't\|wrong\|nein\|nicht\|falsch\|quatsch\|warum\|wieso\|manno` …) **plus** curated mid-line DE phrases (`raus damit`, `endlich mal`, `so nicht`, `mach … selber`, `sei genau` …), ALL CAPS, `!!!`. Markdown quote lines (`>`) are dropped first: quoted text is not the user's own words (a T3 quote reply renders it that way) | Classic friction — DE speakers correct mid-sentence, which line-anchored EN openers miss |
 | A7 | Prompt repetition | Semantic similarity of user messages within N turns | Assistant didn't understand |
 | A8 | Prompt sequence repetition | n-gram match (n=2..5) over user message sequence | Workflow ripe for snippet/command |
 | A9 | Tool sequence repetition | n-gram match over tool_use names; a sequence of generic tools only (Bash, Read, Write, Edit, REPL, Poll, …) is left out | Composition opportunity, skill instruction gap |
@@ -63,6 +63,30 @@ Fast, deterministic, regex/count-based, with Bash syntax parsing for A20 polling
 | A19 | Repeated command shape | One program+subcommand shape of a shell command invoked >=8x (plumbing excluded, remote calls flagged) | The same derived answer recomputed by hand — script candidate |
 | A20 | Wait-loop inefficiency | Bash `until`/`while` syntax containing a literal `sleep` command; quoted search text, comments and heredoc prose are excluded. The stronger terminal-condition candidate also requires backlog/zero comparison text inside that loop | A syntactic polling candidate to inspect, not execution or reachability proof; waiting for every check may delay an actionable failure |
 | A21 | Auto-memory write | `Write`/`Edit`/`MultiEdit`/`NotebookEdit` on a path under `~/.claude/projects/<slug>/memory/` (any slug; `.promoted/` tombstones excluded), one finding per file with every turn. A write through Bash is not covered | Knowledge parked in a cwd-scoped silo instead of the project docs or the owning skill — the normal run sees it, not only `/retro promote` |
+
+### Source-host coverage
+
+The pre-pass reads the message envelope of any host, but some signals assume
+what Claude Code records. On a transcript from another host (Codex, opencode,
+Antigravity, T3 Code activity, Pi, Muse) pass `--host <id>` and the review runs
+the non-Claude set:
+
+```
+A1,A2,A3,A4,A6,A7,A8,A9,A12,A13,A14,A15,A16,A17,A19,A20
+```
+
+`skills/retro/scripts/host_registry.py` is the source of this list and of the
+host ids; the block above is its `DEFAULT_SIGNALS`, checked by
+`tests/test_signal_copies.py`. Excluded unless the source is Claude Code:
+**A5** (Claude tool names in `A5_PARALLELIZABLE_TOOLS`), **A10**
+(`<command-name>` reminder expansions), **A11** (the Read/Bash split and
+`bypassPermissions`), **A18** (Bash-only permission prefixes), **A21**
+(Claude's memory store) and **C6** (reads `~/.claude/CLAUDE.md` and counts
+Claude hook denials). Every A-signal is in exactly one of the two lists: A15
+runs everywhere, because each adapter renders a shell command, `git commit`
+included, as `Bash`. Pass `--signals` to widen or narrow it; the report always
+names the signals that ran and those skipped for lack of host evidence,
+because a clean result on a skipped signal is not a clean result.
 
 ## Schicht B — LLM Inference
 
@@ -87,7 +111,7 @@ Requires conversational context understanding. The LLM reads pre-pass output + r
 | B15 | Skill trigger-coverage gap | A **systematic** pass (not opportunistic): load *every* installed skill's `description` via `${CLAUDE_SKILL_DIR}/scripts/find-installed-skills.sh`, then judge — given what this session actually did — which skills *should* have triggered but were never invoked. Each miss whose root cause is weak/missing trigger words → `skill-update` to that skill's `description`. (B2/B4 are the opportunistic, single-skill version; B15 is the exhaustive sweep across the whole inventory. See the trigger-coverage step in `SKILL.md`.) |
 | B22 | Missed situational check | A warning sign was visible at the time — an observation contradicting the working explanation, a failure class returning after its fix, special handling spreading across layers, exceptions piling up, or a large rebuild started from one isolated case — and the check it called for did not run. Details: [below](#missed-situational-check-b22) |
 | B23 | Skill over-specification | A loaded skill or rule prescribed a procedure out of proportion to the work it governed — a multi-agent review for a one-line diff, a full checklist for a typo — and following it cost time, tokens or quality, or the user had to tell the agent to skip it. The finding names the instruction text and the cost it caused in this session. Not B23: the step guarded a risk that was present in this session (read the instruction's purpose first); guidance that was missing (B3); a tool-call ratio alone (A4); a style or verbosity mismatch that no instruction prescribed (B1). → `skill-update` that narrows the instruction's trigger condition or removes it, through *Instruction pruning* in `classification-heuristic.md`; for a rule, the `personal-rule` or `project-rule` file it lives in |
-| B24 | Brief gap | A subagent started from a brief that lacked something the caller held: a path, a constraint, a stop condition, the result format, the scope it may not touch. Read it from the subagent's transcript (`<session id>/subagents/agent-*.jsonl`, a Workflow's agents in `subagents/workflows/wf_*/agent-*.jsonl`): clarifying turns, a search for a file the caller already knew, missing-file errors, work outside the scope, a report that contradicts the brief. File B24, not B13, for the subagent's search when the caller held the fact; B13 is for the main loop re-exploring documented structure. A skill's brief template that lacks a field is B24, not B3. Not B24: the brief was complete and the subagent erred anyway (judge that under its own signal); a finished agent cannot be asked, so do not report its opinion. No subagent transcript (a Codex or opencode session, a missing file): one report line `B24 not assessable: <agent> — <missing transcript>`, never "no brief gap". → whatever wrote the brief: `skill-update` to the skill or workflow script that templates it, `personal-rule` for briefs written by hand; a `project-rule` for a repository fact every brief needs comes in addition to the template fix, never instead of it |
+| B24 | Brief gap | A subagent started from a brief that lacked something the caller held: a path, a constraint, a stop condition, the result format, the scope it may not touch. Read it from the subagent's transcript (`<session id>/subagents/agent-*.jsonl`, a Workflow's agents in `subagents/workflows/wf_*/agent-*.jsonl`; under T3 Code the child thread, with the brief in its `subagent` event's `prompt`): clarifying turns, a search for a file the caller already knew, missing-file errors, work outside the scope, a report that contradicts the brief. File B24, not B13, for the subagent's search when the caller held the fact; B13 is for the main loop re-exploring documented structure. A skill's brief template that lacks a field is B24, not B3. Not B24: the brief was complete and the subagent erred anyway (judge that under its own signal); a finished agent cannot be asked, so do not report its opinion. No subagent transcript (a Codex or opencode session read outside T3, a T3 child thread without activity, a missing file): one report line `B24 not assessable: <agent> — <missing transcript>`, never "no brief gap". → whatever wrote the brief: `skill-update` to the skill or workflow script that templates it, `personal-rule` for briefs written by hand; a `project-rule` for a repository fact every brief needs comes in addition to the template fix, never instead of it |
 
 ### Missed situational check (B22)
 
@@ -267,8 +291,12 @@ transcript at `<session id>/subagents/agent-<agent id>.jsonl` beside
 `<session id>.jsonl` (a Workflow's agents one level deeper, in
 `subagents/workflows/wf_*/`), and the collector and `derive-session-scope.py`
 read each of them with the main one; a symlinked `--transcript-file` is
-resolved first. Only a session file named by its UUID has subagents: a converted transcript at a fixed path
-(`/tmp/retro-codex-session.jsonl`) is read alone.
+resolved first. Only a session file named by its UUID has subagents: a converted transcript
+(a `mktemp` file such as `retro-codex.XXXXXX.jsonl`) is read alone. A T3 thread
+keeps its children as threads of their own: `derive-session-scope.py` and the
+collector name them in `child_threads_not_read` (and the collector is not
+`complete`) until each is converted with `t3code-transcript.py --thread
+<child_thread_id>` and read.
 Their writes count like the main loop's, and an artefact a subagent created
 but the main loop only mentioned counts as created. `transcripts` in the
 output (and `transcripts read: 1 main + N subagent` in the text) names the

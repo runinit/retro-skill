@@ -16,6 +16,8 @@ Files read (a missing one is listed with "exists": false):
 - <repo>/AGENTS.md and <repo>/CLAUDE.md, the repository root only
 - <home>/.claude/CLAUDE.md, the global rules file of Claude Code
 - <home>/.codex/AGENTS.md, the global instructions of Codex
+- <home>/.agents/AGENTS.md, the shared instructions of the other agents
+  (T3 Code, Antigravity, Pi, Muse read this root)
 
 An "@AGENTS.md" or "@./AGENTS.md" token in the repo CLAUDE.md, outside code
 spans and fenced blocks, imports that file, so it loads for Claude Code too
@@ -88,6 +90,7 @@ def build_report(repo: Path | None, home: Path, proposed: dict[str, Path]) -> di
         files.append(measure(repo / CLAUDE_MD))
     files.append(measure(home / ".claude" / CLAUDE_MD))
     files.append(measure(home / ".codex" / "AGENTS.md"))
+    files.append(measure(home / ".agents" / "AGENTS.md"))
     # A symlink (CLAUDE.md -> AGENTS.md) makes two entries one file: mark the
     # second, and give a proposed delta to every entry of that file.
     by_path: dict[str, list[dict]] = {}

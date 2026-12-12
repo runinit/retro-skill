@@ -16,7 +16,11 @@ mechanical friction candidates. Output is JSON, consumed by the LLM in Schicht B
 Usage:
     uv run detect-mechanical.py --transcript-file <path> [--output-format json]
     uv run detect-mechanical.py --transcript-file <path> --signals A1,A6,A17
+    uv run detect-mechanical.py --transcript-file <path> --host codex
     uv run detect-mechanical.py --transcript-file <path> --scan-since <ISO time>
+
+--host gates the signals that need Claude Code's own recording
+(host_registry.py); --signals wins over it.
 
 Signals implemented (Schicht A — full catalog):
     A1  Tool errors
@@ -87,6 +91,9 @@ def _load_sibling(filename: str):
 _masking = _load_sibling("mask-secrets.py")
 mask, squeeze = _masking.mask, _masking.squeeze
 fill_nested_result = _load_sibling("transcript-results.py").fill_nested_result
+_hosts = _load_sibling("host_registry.py")
+HOSTS = _hosts.HOSTS
+signals_for, skipped_for = _hosts.signals_for, _hosts.skipped_for
 
 # Line-start correction openers (EN + DE). Anchored so a mid-sentence "no" /
 # "nicht" inside ordinary prose does not trip the signal.
@@ -113,6 +120,12 @@ MULTIPLE_EXCLAIM = re.compile(r"!{3,}")
 BOT_ATTRIBUTION = re.compile(
     r"(Generated with Claude|Co-Authored-By:\s*Claude|🤖)",
     re.IGNORECASE,
+)
+# The body of each heredoc, the shape of a commit message written with
+# `git commit -F - <<'EOF'`. HEREDOC above strips them; this keeps them.
+_HEREDOC_MESSAGE = re.compile(
+    r"<<-?\s*['\"]?(?P<end>\w+)['\"]?[^\n]*\n(?P<body>.*?)^(?P=end)$",
+    re.DOTALL | re.MULTILINE,
 )
 # No bare "is now": over 299 stored transcripts (2026-12-09) it matched 1274 tool
 # results and none was a deprecation. It caught a hook's denial text ("so it is now
@@ -341,6 +354,10 @@ A18_BASH_PREFIX_TOKENS = 2  # e.g. "git status", "gh pr"
 REQUEST_LOG_TYPES = frozenset({"api-request", "api-request-blob"})
 
 
+#: Stands in for the events of a file whose transcript adapter refused it.
+ADAPTER_REFUSAL = "retro-adapter-refusal"
+
+
 def _is_request_log(ev: dict) -> bool:
     # `type` can be any JSON value; an unhashable one is simply not a log type.
     kind = ev.get("type")
@@ -371,6 +388,20 @@ def load_jsonl(path: Path) -> list[dict[str, Any]]:
             if _is_request_log(ev):
                 ev = {}
             events.append(fill_nested_result(ev))
+    antigravity, t3code = _antigravity_adapter(), _t3code_adapter()
+    for name, recognises, adapter in (
+        ("antigravity-transcript.py", antigravity.is_antigravity_rows, antigravity),
+        ("t3code-transcript.py", t3code.is_t3_rows, t3code),
+    ):
+        if not recognises(events):
+            continue
+        try:
+            converted = adapter.normalize_events(events, source_path=path)
+        except ValueError as error:
+            # The adapter recognised its rows and refused them: report that,
+            # never an empty analysis that reads as a clean session.
+            return [{"type": ADAPTER_REFUSAL, "reason": f"{name}: {error}"}]
+        return [fill_nested_result(ev) for ev in converted]
     return events
 
 
@@ -382,6 +413,13 @@ def transcript_coverage(events: list[dict[str, Any]]) -> dict[str, Any]:
     also contains a supported message. This is not a claim that every individual
     content block or pending result can be analyzed.
     """
+    refusal = next((ev for ev in events if ev.get("type") == ADAPTER_REFUSAL), None)
+    if refusal is not None:
+        return {
+            "status": "unsupported",
+            "recognized_events": 0,
+            "reason": f"{refusal['reason']}; analysis was not run.",
+        }
     recognized = sum(
         ev.get("type") in ("user", "assistant")
         and isinstance(_message(ev).get("content"), (str, list))
@@ -711,9 +749,21 @@ CURSOR_FILE_TOOLS = ("Read", "Edit", "Write")
 
 
 @functools.cache
+def _antigravity_adapter():
+    """antigravity-transcript.py, loaded once for Antigravity ACP transcripts."""
+    return _load_sibling("antigravity-transcript.py")
+
+
+@functools.cache
 def _opencode_adapter():
     """opencode-transcript.py, loaded once and only for a Cursor patch."""
     return _load_sibling("opencode-transcript.py")
+
+
+@functools.cache
+def _t3code_adapter():
+    """t3code-transcript.py, loaded once for T3 Code activity rows."""
+    return _load_sibling("t3code-transcript.py")
 
 
 def _cursor_patch_files(text: str) -> list[str]:
@@ -1442,9 +1492,24 @@ def signal_verbose_results(tool_uses) -> list[dict]:
     return out
 
 
+def _without_quotes(text: str) -> str:
+    """The user's own words: Markdown blockquote lines are dropped.
+
+    An adapter renders quoted earlier text as ``>`` lines (T3 Code's citation
+    replies, for one). That text is the assistant's, and a quoted "no, that's
+    wrong" is not a correction by the user.
+    """
+    return "\n".join(
+        line for line in text.splitlines() if not line.lstrip().startswith(">")
+    )
+
+
 def signal_user_corrections(user_texts) -> list[dict]:
     out = []
     for i, text in user_texts:
+        text = _without_quotes(text)
+        if not text.strip():
+            continue
         if CORRECTION_PATTERNS.search(text) or STRONG_CORRECTION_PHRASES.search(text):
             out.append(
                 {
@@ -1772,12 +1837,32 @@ def signal_main_branch_work(tool_uses) -> list[dict]:
 
 
 def signal_bot_attribution(tool_uses) -> list[dict]:
+    """A commit made this session whose message carries a bot attribution.
+
+    The tool input is the whole shell program, `git add … && git commit -F -
+    <<'EOF' … EOF` included, so matching the attribution anywhere in it flagged
+    a commit whose message was fine: in one session (2026-12-11) a commit
+    written with CommandCodeBot read as Claude because another heredoc in the
+    same command quoted an older commit's trailer. Only a heredoc that follows
+    `git commit` is the message git commits, and it is judged alone; with no
+    such heredoc the command is judged with the other heredoc bodies removed."""
     out = []
     for i, name, inp, result, is_error in tool_uses:
         if name != "Bash":
             continue
         cmd = inp.get("command", "")
-        if GIT_COMMIT.search(cmd) and BOT_ATTRIBUTION.search(cmd):
+        if not GIT_COMMIT.search(cmd):
+            continue
+        messages, after = [], 0
+        for match in _HEREDOC_MESSAGE.finditer(cmd):
+            if GIT_COMMIT.search(cmd[after : match.start()]):
+                messages.append(match["body"])
+            after = match.end()
+        if messages:
+            flagged = any(BOT_ATTRIBUTION.search(body) for body in messages)
+        else:
+            flagged = bool(BOT_ATTRIBUTION.search(HEREDOC.sub(" ", cmd)))
+        if flagged:
             out.append(
                 {
                     "signal": "A15",
@@ -2841,9 +2926,17 @@ def main() -> int:
     parser.add_argument("--transcript-file", required=True, type=Path)
     parser.add_argument("--output-format", choices=["json", "text"], default="json")
     parser.add_argument(
+        "--host",
+        choices=HOSTS,
+        help="Source host of the transcript. Gates the signals that need Claude "
+        "Code's own recording (host_registry.py); unset runs every signal. "
+        "--signals wins over it.",
+    )
+    parser.add_argument(
         "--signals",
-        default=",".join(SIGNAL_FUNCS.keys()),
-        help="Comma-separated signal IDs to run (default: all)",
+        default=None,
+        help="Comma-separated signal IDs to run (default: all, or the host's "
+        "set with --host)",
     )
     parser.add_argument(
         "--since-command",
@@ -2861,6 +2954,13 @@ def main() -> int:
         "as with --since-command, but state set by them still counts; events without a timestamp are kept; a call "
         "issued before it is not analysed, even when its result came after. "
         "Exits 2 when no event is that late.",
+    )
+    parser.add_argument(
+        "--global-rules-file",
+        type=Path,
+        metavar="PATH",
+        help="CLAUDE.md-equivalent rules file C6 reads (default: ~/.claude/CLAUDE.md). "
+        "Give another host's file, e.g. ~/.agents/AGENTS.md for T3 Code.",
     )
     args = parser.parse_args()
 
@@ -2933,7 +3033,13 @@ def main() -> int:
     tool_uses = [use for use in all_tool_uses if events[use[0]]]
     bypass_from = bypass_permissions_from(all_events)
 
-    selected = {s.strip() for s in args.signals.split(",") if s.strip()}
+    if args.signals is not None:
+        selected = {s.strip() for s in args.signals.split(",") if s.strip()}
+    else:
+        selected = set(signals_for(args.host, tuple(SIGNAL_FUNCS)))
+    skipped = (
+        skipped_for(args.host, tuple(SIGNAL_FUNCS)) if args.signals is None else ()
+    )
     findings = []
     for sid, func in SIGNAL_FUNCS.items():
         if sid not in selected:
@@ -2984,11 +3090,11 @@ def main() -> int:
                 dep_findings.extend(fn(tool_uses))
         findings_for_c6 = dep_findings
         rules = ""
-        for cand in (Path.home() / ".claude" / "CLAUDE.md",):
-            try:
-                rules = cand.read_text(encoding="utf-8")
-            except OSError:
-                pass  # no readable global rules: C6 then has nothing to match against
+        rules_file = args.global_rules_file or Path.home() / ".claude" / "CLAUDE.md"
+        try:
+            rules = rules_file.read_text(encoding="utf-8")
+        except OSError:
+            pass  # no readable global rules: C6 then has nothing to match against
         findings.extend(
             signal_rule_exists_but_violated(
                 findings_for_c6, rules, extract_hook_denials(tool_uses)
@@ -3004,6 +3110,12 @@ def main() -> int:
         "findings_total": len(findings),
         "findings": findings,
     }
+    if args.host is not None:
+        summary["host"] = args.host
+        summary["signals_run"] = sorted(selected)
+    if skipped:
+        summary["signals_skipped"] = list(skipped)
+        summary["signals_skipped_reason"] = "no host evidence on this source"
     if since_event is not None:
         summary["since_event"] = since_event
     if events_before is not None:
@@ -3017,6 +3129,10 @@ def main() -> int:
             f"Events: {summary['events_total']}  User msgs: {summary['user_messages']}  Tool uses: {summary['tool_uses']}"
         )
         print(f"Input format: {coverage['status']}")
+        if args.host is not None:
+            print(f"Host: {args.host}")
+        if skipped:
+            print(f"Signals skipped (no host evidence): {','.join(skipped)}")
         if events_before is not None:
             print(
                 f"--scan-since {summary['scan_since']}: "

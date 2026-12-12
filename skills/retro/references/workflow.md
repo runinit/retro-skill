@@ -59,7 +59,8 @@ hold, read from both scripts' `--output-format json`:
   exactly one entry in `transcripts` (no subagent transcript);
 - `user_messages` is at most 3 and `tool_uses` at most 10;
 - the transcript is a Claude Code transcript, located and confirmed by its
-  token; never a Codex or opencode rollout, whose adapters hide subagent work
+  token; never a converted rollout (Codex, opencode, Antigravity, T3 Code
+  activity), whose adapters hide subagent work
   and incomplete coverage from these fields.
 
 The counts and findings are those of the whole transcript, also on a repeat
@@ -354,6 +355,10 @@ exists to prevent. The two guards are separate on purpose: an empty candidate
 list means the path or host is wrong, an empty `$TF` means the token is; the
 remedies differ and one message for both sends you fixing the wrong one.
 
+### Antigravity ACP transcript
+
+Antigravity ACP hosts write step-indexed records (`USER_INPUT`, `PLANNER_RESPONSE`, `GENERIC`, `CHECKPOINT`, `SYSTEM_MESSAGE`) under `<brain>/<session-id>/.system_generated/logs/transcript.jsonl` (with overflow fields in sibling `transcript_full.jsonl`). `detect-mechanical.py`, `collect-review-findings.py` (via `derive-session-scope.py`), and `collect-session-metrics.py` auto-detect Antigravity ACP files and normalize them via `scripts/antigravity-transcript.py`; `--transcript-file <transcript.jsonl>` works directly, and `uv run "${CLAUDE_SKILL_DIR}/scripts/antigravity-transcript.py" --transcript-file <transcript.jsonl> [--match "<token>"]` emits the normalized Claude-shaped JSONL explicitly.
+
 ### Codex rollout
 
 Codex CLI stores rollouts under `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`.
@@ -366,9 +371,13 @@ rollout, whose user messages repeat the main session's:
 ```bash
 TOKEN='an exact phrase the user typed'
 TF=""
+# A private, unique file, removed on exit: the conversion can hold secrets, and
+# a fixed /tmp name is shared with every other run and user on the machine.
+OUT=$(mktemp "${TMPDIR:-/tmp}/retro-codex.XXXXXX.jsonl")
+trap 'rm -f "$OUT"' EXIT
 for f in $(find ~/.codex/sessions -name 'rollout-*.jsonl' -printf '%T@ %p\n' | sort -rn | cut -d' ' -f2); do
-  if uv run "${CLAUDE_SKILL_DIR}/scripts/codex-transcript.py" --transcript-file "$f" --match "$TOKEN" > /tmp/retro-codex-session.jsonl 2>/dev/null; then
-    TF=/tmp/retro-codex-session.jsonl
+  if uv run "${CLAUDE_SKILL_DIR}/scripts/codex-transcript.py" --transcript-file "$f" --match "$TOKEN" > "$OUT" 2>/dev/null; then
+    TF=$OUT
     break
   fi
 done
@@ -383,12 +392,16 @@ On Windows, with PowerShell 7:
 $skillDir = 'C:\path\to\retro\skills\retro'
 $transcript = 'C:\Users\you\.codex\sessions\YYYY\MM\DD\rollout-....jsonl'
 $token = 'an exact phrase the user typed'
-$normalized = Join-Path $env:TEMP 'retro-codex-session.jsonl'
+$normalized = Join-Path $env:TEMP ("retro-codex-" + [guid]::NewGuid().ToString('N') + '.jsonl')
 $env:PYTHONUTF8 = '1'
-uv run "$skillDir\scripts\codex-transcript.py" --transcript-file $transcript --match $token |
-  Set-Content -LiteralPath $normalized -Encoding utf8NoBOM
-uv run "$skillDir\scripts\detect-mechanical.py" --transcript-file $normalized --output-format json
-uv run "$skillDir\scripts\collect-review-findings.py" --transcript-file $normalized --output-format json
+try {
+  uv run "$skillDir\scripts\codex-transcript.py" --transcript-file $transcript --match $token |
+    Set-Content -LiteralPath $normalized -Encoding utf8NoBOM
+  uv run "$skillDir\scripts\detect-mechanical.py" --transcript-file $normalized --output-format json
+  uv run "$skillDir\scripts\collect-review-findings.py" --transcript-file $normalized --output-format json
+} finally {
+  Remove-Item -LiteralPath $normalized -ErrorAction SilentlyContinue
+}
 ```
 
 The command above uses PowerShell 7's `utf8NoBOM` encoding. `uv run` selects
@@ -414,6 +427,42 @@ result. For such a session, treat missing tool-error and review signals as
 incomplete coverage, read the original rollout for context, and pass created
 PRs/MRs with `--pr-list` when the review collector cannot recover them. A
 rollout whose tool calls all fail to render is refused with exit 2.
+
+### T3 Code activity
+
+T3 Code keeps every thread in `~/.t3/userdata/statev2.sqlite` (turn items,
+messages, provider-session bindings, subagents). Under T3 Code it is the
+default transcript source, whatever provider ran the thread, and the only one
+for a provider with no native reader retro can use (Pi, Muse today); the
+provider's native transcript is the fallback. Select the thread by an id, or by `T3CODE_THREAD_ID` in a
+T3 session, and confirm it by a phrase the human typed:
+
+```bash
+# A private, unique file: the transcript can hold secrets, and a fixed /tmp
+# name is shared with every other run and user on the machine.
+TF=$(mktemp "${TMPDIR:-/tmp}/retro-t3.XXXXXX.jsonl")
+trap 'rm -f "$TF"' EXIT
+uv run "${CLAUDE_SKILL_DIR}/scripts/t3code-transcript.py" \
+  --db ~/.t3/userdata/statev2.sqlite --thread "$T3CODE_THREAD_ID" --match "$TOKEN" \
+  > "$TF"
+uv run "${CLAUDE_SKILL_DIR}/scripts/detect-mechanical.py" \
+  --transcript-file "$TF" --host t3 --output-format json
+```
+
+`--native-refs` with the same `--db` and `--thread` lists the provider
+sessions T3 bound to the thread, each with the provider's own id; the native
+transcript of a T3 thread is found through it, never by a phrase sweep
+(`review-command.md` Step 1).
+
+The database is opened `mode=ro`. `--host t3` runs the non-Claude set of
+`friction-catalog.md` § Source-host coverage (`host_registry.py`), since T3
+records no Claude tool vocabulary, and the report names the skipped signals. A
+Claude Code thread inside T3 also has its native JSONL: read it
+too when a finding needs a signal the gated set leaves out, and name both
+sources. `--transcript-file` also accepts a JSONL
+export of turn items. Running items carry no result and are not counted as
+calls, and a provider that computes an argument inside a script may record no
+input for it.
 
 On a repeat `/retro` within one session, filter findings to turns after the
 previous retro — earlier signals were already proposed and must not be

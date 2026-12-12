@@ -3,7 +3,7 @@
 
 # retro — session retrospectives for agent systems
 
-**LLM-driven session retrospection for AI coding agents: runs in Claude Code and Codex, and reads opencode sessions through a transcript adapter.** Improve accepted task completion at the required quality within economically feasible time and cost. `/retro` examines friction, unmet goals and reusable successes across instructions, knowledge, tools, environment and collaboration, then routes useful measures to seven destinations.
+**LLM-driven session retrospection for AI coding agents: runs in any agent that loads a skill (Claude Code, Codex, T3 Code, Antigravity, OpenCode, Pi, Muse), and reads Codex, opencode, Antigravity and T3 Code sessions through transcript adapters.** Improve accepted task completion at the required quality within economically feasible time and cost. `/retro` examines friction, unmet goals and reusable successes across instructions, knowledge, tools, environment and collaboration, then routes useful measures to seven destinations.
 
 [![License: MIT AND CC-BY-SA-4.0](https://img.shields.io/badge/License-MIT%20AND%20CC--BY--SA--4.0-blue.svg)](LICENSE-MIT)
 [![lint](https://github.com/lufox-digital/retro-skill/actions/workflows/lint.yml/badge.svg)](https://github.com/lufox-digital/retro-skill/actions/workflows/lint.yml)
@@ -62,7 +62,7 @@ An LLM reading the *actual* transcript classifies friction more accurately and f
 
 | Tool | Used for |
 |---|---|
-| Claude Code | The host that runs the plugin and the `/retro` command |
+| Claude Code, Codex, T3 Code, Antigravity, OpenCode, Pi or Muse | Any host that can load a skill runs the `retro` skill; Claude Code also runs the `/retro` plugin command. Under T3 Code the thread id and child links come from the session, and `t3code-transcript.py` reads T3's own activity store |
 | `uv` | Runs every Python script on the Python 3.11 or later its header declares (PEP 723), downloading that interpreter when the host has none; `python3` alone is not enough, macOS ships 3.9. For mechanical polling detection, session scope and review feedback (`detect-mechanical.py`, `derive-session-scope.py`, `collect-review-findings.py`) it also installs the shell parser tree-sitter-bash the scripts declare, for `check-decision-records.py` the Markdown parser markdown-it-py with its frontmatter plugin and the YAML parser PyYAML, and for `scan-cross-session.py` markdown-it-py; the first run downloads them |
 | `jq` | Skill discovery, manifest parsing, and the optional hook |
 | `gh` and/or `glab` | Creating pull/merge requests for skill updates |
@@ -265,6 +265,8 @@ retro-skill/
 │       ├── transcript-results.py     # output of Code Mode calls for the transcript readers
 │       ├── opencode-transcript.py    # renders an opencode session as layer-A JSONL
 │       ├── codex-transcript.py       # renders a Codex rollout as layer-A JSONL
+│       ├── antigravity-transcript.py # renders an Antigravity ACP log as layer-A JSONL
+│       ├── t3code-transcript.py      # renders T3 Code thread activity as layer-A JSONL
 │       ├── scan-memory-inventory.py  # Promote: memory backlog pre-pass
 │       ├── scan-cross-session.py     # layer-C JSONL scanner
 │       ├── find-org-skills.py        # runtime skill discovery (catalogue + installed)
