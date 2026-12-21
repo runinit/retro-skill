@@ -185,10 +185,29 @@ class SinceCommand(unittest.TestCase):
         self.assertEqual(report["findings_total"], 1)
 
     def test_a_typed_mention_or_a_longer_command_is_not_an_invocation(self):
-        for text in ("please run /retro later", "/retrospective now", "/retro-x"):
+        for text in (
+            "please run /retro later",
+            "/retrospective now",
+            "/retro-x",
+            "please run $retro later",
+            "$retrospective now",
+            "$retro-x",
+        ):
             with self.subTest(text=text):
                 events = [_user(text)] + _call("w1", "make", "ok", False)
                 self.assertEqual(_run(events, "--since-command", "retro").returncode, 2)
+
+    def test_a_dollar_prefixed_invocation_counts(self):
+        events = (
+            _call("w1", "make build", "Error: build failed", True)
+            + [_user("$retro")]
+            + _call("r1", "jq .x out.json", "jq: error: Cannot index", True)
+        )
+        out = _run(events, "--since-command", "retro")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        report = json.loads(out.stdout)
+        self.assertEqual(report["since_event"], 2)
+        self.assertEqual(report["findings_total"], 1)
 
     def test_a_skill_tool_call_counts_as_an_invocation(self):
         events = (
