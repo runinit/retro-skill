@@ -535,5 +535,52 @@ class HostDetection(unittest.TestCase):
         )
 
 
+class CollectT3(unittest.TestCase):
+    def _write_skill(self, path: Path, name: str, desc: str) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            f'---\nname: {name}\ndescription: "{desc}"\n---\n# {name}\n',
+            encoding="utf-8",
+        )
+
+    def test_reads_plugin_muse_and_project_roots_and_deduplicates_symlinks(self):
+        home = Path(tempfile.mkdtemp())
+        project = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, home, ignore_errors=True)
+        self.addCleanup(shutil.rmtree, project, ignore_errors=True)
+
+        self._write_skill(
+            home
+            / ".gemini"
+            / "config"
+            / "plugins"
+            / "ponytail"
+            / "skills"
+            / "ponytail"
+            / "SKILL.md",
+            "ponytail",
+            "Antigravity plugin skill",
+        )
+        self._write_skill(
+            home / ".config" / "muse" / "skills" / "muse-only" / "SKILL.md",
+            "muse-only",
+            "Muse user skill",
+        )
+        self._write_skill(
+            project / ".agents" / "skills" / "proj-skill" / "SKILL.md",
+            "proj-skill",
+            "Project skill",
+        )
+        claude_proj = project / ".claude" / "skills"
+        claude_proj.mkdir(parents=True)
+        (claude_proj / "proj-skill").symlink_to(
+            project / ".agents" / "skills" / "proj-skill"
+        )
+
+        skills = fos.collect_t3(home, project)
+        names = [s["name"] for s in skills]
+        self.assertEqual(names, ["muse-only", "ponytail", "proj-skill"])
+
+
 if __name__ == "__main__":
     unittest.main()

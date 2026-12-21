@@ -485,27 +485,28 @@ def blank_before(
 
 
 def last_command_event(events: list[dict[str, Any]], name: str) -> int | None:
-    """Index of the last event that invoked the slash command /NAME, or None.
+    """Index of the last event that invoked the slash/dollar command /NAME or $NAME, or None.
 
     Three shapes count. Two only at the very start of a user message, so a
     message that quotes or mentions the command does not:
       - Claude Code's expansion, `<command-message>…</command-message>` then
         `<command-name>/NAME</command-name>`; a plugin command carries its
         namespace (`/retro:retro`);
-      - the typed command as plain text, `/NAME` followed by whitespace or the
-        end, which is what codex-transcript.py renders a Codex invocation as.
+      - the typed command as plain text, `/NAME` or `$NAME` followed by
+        whitespace or the end, which is what codex-transcript.py and
+        antigravity-transcript.py render a Codex/Antigravity invocation as.
     The third is the agent's own call of the skill, a `Skill` tool_use whose
     `skill` is NAME or a namespaced NAME (`retro:retro`). A trigger phrase
     such as "alles erledigt?" starts /retro done this way, with no command tags
     anywhere in the transcript.
     NAME must match COMMAND_NAME; the caller checks that.
     """
-    ns = r"/(?:[\w.-]+:)?" + re.escape(name)
+    namespaced = r"(?:[\w.-]+:)?" + re.escape(name)
     expansion = re.compile(
         r"\A\s*(?:<command-message>[^<]*</command-message>\s*)?"
-        r"<command-name>" + ns + r"</command-name>"
+        r"<command-name>/" + namespaced + r"</command-name>"
     )
-    typed = re.compile(r"\A\s*" + ns + r"(?:\s|\Z)")
+    typed = re.compile(r"\A\s*[/$]" + namespaced + r"(?:\s|\Z)")
     skill = re.compile(r"(?:[\w.-]+:)?" + re.escape(name))
     last = None
     for k, ev in enumerate(events):
@@ -3000,7 +3001,7 @@ def main() -> int:
         if since_event is None:
             # An empty finding list here would read as "the run was clean".
             print(
-                f"/{args.since_command} was never invoked in {args.transcript_file}",
+                f"/{args.since_command} (or ${args.since_command}) was never invoked in {args.transcript_file}",
                 file=sys.stderr,
             )
             return 2

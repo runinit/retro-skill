@@ -452,7 +452,11 @@ uv run "${CLAUDE_SKILL_DIR}/scripts/detect-mechanical.py" \
 `--native-refs` with the same `--db` and `--thread` lists the provider
 sessions T3 bound to the thread, each with the provider's own id; the native
 transcript of a T3 thread is found through it, never by a phrase sweep
-(`review-command.md` Step 1).
+(`review-command.md` Step 1). After compaction or a handoff, T3's activity
+feed may hold only the post-compaction segment (so `--match` against an earlier
+prompt exits 2); use `--native-refs` — or, when that id points only at the
+post-compaction file, search the provider's native transcript directory by a
+verbatim user token — to recover the earlier segment, and name both sources.
 
 The database is opened `mode=ro`. `--host t3` runs the non-Claude set of
 `friction-catalog.md` § Source-host coverage (`host_registry.py`), since T3
@@ -675,11 +679,12 @@ and Done skip that location step in Phase 1, so they locate it here; when no
 transcript of this session can be found, Phase 11 is skipped and says so in one
 deviation line, like any other skipped phase.
 
-`--since-command retro` blanks every event before the last `/retro`
+`--since-command retro` blanks every event before the last `/retro` or `$retro`
 invocation and keeps the turn numbers. An invocation counts only at the start
 of a user message: Claude Code's expansion (plugin namespaces such as
-`/retro:retro` included) or the typed `/retro` a Codex transcript carries; a
-message that quotes or mentions the command does not move the start. The
+`/retro:retro` included) or the typed `/retro` or `$retro` a Codex/Antigravity
+transcript carries; a message that quotes or mentions the command does not move
+the start. The
 agent's own `Skill` call of `retro` or `retro:retro` counts too: a trigger
 phrase starts Done mode that way, without command tags. Exit 2
 means no list to read — no `/retro` ran, the name was refused, or the

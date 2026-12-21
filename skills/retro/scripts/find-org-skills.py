@@ -23,8 +23,10 @@ CLI answer with a warning on stderr as partial-cli, not a complete catalogue.
 
 On T3 Code, keeps no catalogue of its own: reads the union of the skill roots
 of the agents it runs (`~/.agents/skills`, `~/.codex/skills`, `~/.claude/skills`,
-`~/.config/opencode/skills`, `~/.gemini/config/skills`). `T3CODE_THREAD_ID`
-selects it under `--host auto`.
+`~/.config/opencode/skills`, `~/.gemini/config/skills`,
+`~/.gemini/config/plugins/*/skills`, `~/.config/muse/skills`), plus repo-local
+`.agents/skills` and `.claude/skills` under the current working directory.
+`T3CODE_THREAD_ID` selects it under `--host auto`.
 
 Two descriptions exist for a skill, written for two readers. The catalogue
 `description` is a listing summary for a human browsing plugins. The
@@ -450,22 +452,34 @@ def collect_codex(
     )
 
 
-def collect_t3(user_home: Path) -> list[dict[str, Any]]:
+def collect_t3(
+    user_home: Path, project_root: Path | None = None
+) -> list[dict[str, Any]]:
     """Every skill the agents T3 Code runs can see, from their own roots.
 
     T3 Code drives several providers and keeps no skill catalogue of its own,
-    so the union of the providers' skill directories is the honest answer;
-    a provider T3 has not configured simply contributes nothing.
+    so the union of the providers' skill directories (and repo-local skills
+    under ``project_root`` when given) is the honest answer; a provider T3 has
+    not configured simply contributes nothing.
     """
-    roots = (
+    roots: list[tuple[Path, tuple[str, ...]]] = [
         (user_home / ".agents" / "skills", ("*/SKILL.md",)),
         (user_home / ".codex" / "skills", ("*/SKILL.md", ".system/*/SKILL.md")),
         (user_home / ".claude" / "skills", ("*/SKILL.md",)),
         (user_home / ".config" / "opencode" / "skills", ("*/SKILL.md",)),
         (user_home / ".gemini" / "config" / "skills", ("*/SKILL.md",)),
-    )
+        (user_home / ".gemini" / "config" / "plugins", ("*/skills/*/SKILL.md",)),
+        (user_home / ".config" / "muse" / "skills", ("*/SKILL.md",)),
+    ]
+    if project_root is not None:
+        roots.extend(
+            (
+                (project_root / ".agents" / "skills", ("*/SKILL.md",)),
+                (project_root / ".claude" / "skills", ("*/SKILL.md",)),
+            )
+        )
     return _collect_codex(
-        user_home / ".codex", {}, user_home, "local-skills", "t3", roots
+        user_home / ".codex", {}, user_home, "local-skills", "t3", tuple(roots)
     )
 
 
@@ -635,7 +649,7 @@ def main() -> int:
             codex_home_given=args.codex_home is not None,
         )
     if host == "t3":
-        skills = collect_t3(Path.home())
+        skills = collect_t3(Path.home(), Path.cwd())
     elif host == "codex":
         skills = codex_catalogue(
             args.codex_home
