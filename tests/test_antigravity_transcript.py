@@ -206,5 +206,131 @@ class CommandLineTest(unittest.TestCase):
         self.assertEqual(report["tool_uses"], 7)
 
 
+class SiblingWorkerDiscoveryTest(unittest.TestCase):
+    def _write_jsonl(self, path: Path, items: list[dict]) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            "".join(json.dumps(item) + "\n" for item in items), encoding="utf-8"
+        )
+
+    def test_discovers_swarm_and_invoke_subagent_siblings_safely(self):
+        scope = load_script("derive-session-scope.py")
+        parent_id = "11111111-1111-1111-1111-111111111111"
+        swarm_id = "22222222-2222-2222-2222-222222222222"
+        sub_id = "33333333-3333-3333-3333-333333333333"
+        noise_id = "44444444-4444-4444-4444-444444444444"
+        escape_id = "55555555-5555-5555-5555-555555555555"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            brain = Path(tmp) / "brain"
+            outside = Path(tmp) / "outside.jsonl"
+            self._write_jsonl(
+                outside,
+                [{"step_index": 0, "type": "USER_INPUT", "content": "escape"}],
+            )
+            parent = brain / parent_id / ".system_generated/logs/transcript.jsonl"
+            swarm_log = brain / swarm_id / ".system_generated/logs/transcript.jsonl"
+            sub_log = brain / sub_id / ".system_generated/logs/transcript.jsonl"
+            noise_log = brain / noise_id / ".system_generated/logs/transcript.jsonl"
+            escape_log = brain / escape_id / ".system_generated/logs/transcript.jsonl"
+            escape_log.parent.mkdir(parents=True, exist_ok=True)
+            escape_log.symlink_to(outside)
+
+            self._write_jsonl(
+                swarm_log,
+                [
+                    {
+                        "step_index": 0,
+                        "type": "USER_INPUT",
+                        "content": "Create PR",
+                        "created_at": "2026-12-31T08:00:00Z",
+                    },
+                    {
+                        "step_index": 1,
+                        "type": "PLANNER_RESPONSE",
+                        "created_at": "2026-12-31T08:00:01Z",
+                        "tool_calls": [
+                            {
+                                "name": "run_command",
+                                "args": {
+                                    "CommandLine": "gh pr create --title test",
+                                },
+                            }
+                        ],
+                    },
+                    {
+                        "step_index": 2,
+                        "type": "GENERIC",
+                        "status": "DONE",
+                        "created_at": "2026-12-31T08:00:02Z",
+                        "content": (
+                            "Created At: 2026-12-31T08:00:02Z\n"
+                            "Command exited with code 0.\n\n"
+                            "Command output:\n"
+                            "https://github.com/org/repo/pull/42\n"
+                        ),
+                    },
+                ],
+            )
+            self._write_jsonl(
+                sub_log,
+                [{"step_index": 0, "type": "USER_INPUT", "content": "sub"}],
+            )
+            self._write_jsonl(
+                noise_log,
+                [{"step_index": 0, "type": "USER_INPUT", "content": "noise"}],
+            )
+            self._write_jsonl(
+                parent,
+                [
+                    {"step_index": 0, "type": "USER_INPUT", "content": "go"},
+                    {
+                        "step_index": 1,
+                        "type": "PLANNER_RESPONSE",
+                        "tool_calls": [
+                            {"name": "swarm", "args": {"action": "add"}},
+                            {"name": "invoke_subagent", "args": {"Role": "Helper"}},
+                            {"name": "run_command", "args": {"CommandLine": "echo x"}},
+                        ],
+                    },
+                    {
+                        "step_index": 2,
+                        "type": "GENERIC",
+                        "status": "DONE",
+                        "content": json.dumps(
+                            {"status": "added", "conversation_id": swarm_id}
+                        ),
+                    },
+                    {
+                        "step_index": 3,
+                        "type": "GENERIC",
+                        "status": "DONE",
+                        "content": json.dumps({"conversationId": sub_id}),
+                    },
+                    {
+                        "step_index": 4,
+                        "type": "GENERIC",
+                        "status": "DONE",
+                        "content": (
+                            f'{{"conversation_id":"{noise_id}"}} '
+                            f'{{"conversation_id":"{parent_id}"}} '
+                            f'{{"conversation_id":"{escape_id}"}}'
+                        ),
+                    },
+                ],
+            )
+
+            found = scope.subagent_transcripts(parent)
+            self.assertEqual(found, sorted([swarm_log.resolve(), sub_log.resolve()]))
+
+            scanned = scope.scan_transcripts(
+                scope.session_transcripts(parent), gitlab_host=""
+            )
+            self.assertIn(
+                "https://github.com/org/repo/pull/42",
+                {a["url"] for a in scanned["artefacts"]},
+            )
+
+
 if __name__ == "__main__":
     unittest.main()

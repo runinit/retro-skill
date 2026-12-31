@@ -29,9 +29,13 @@ repository root, plus the days the session spans and the artefacts it created.
 
 A subagent keeps its own transcript, `<session id>/subagents/agent-*.jsonl`
 beside `<session id>.jsonl` (a Workflow's agents in `subagents/workflows/wf_*/`).
-When `--transcript-file` is named by its session UUID, every one below that
-directory is read with it; `transcripts` in the output lists the files read,
-the main transcript first. collect-review-findings.py reads the same set.
+Antigravity ACP hosts store sibling worker logs under
+`<brain>/<child-uuid>/.system_generated/logs/transcript.jsonl`, referenced from
+`swarm` or `invoke_subagent` results in the parent transcript.
+When `--transcript-file` is named by its session UUID (or uses the Antigravity
+layout), every matching child log is read with it; `transcripts` in the output
+lists the files read, the main transcript first. collect-review-findings.py
+reads the same set.
 
 Usage:
     derive-session-scope.py --transcript-file <session.jsonl> [--output-format text|json]
@@ -2258,18 +2262,110 @@ SESSION_ID_RE = re.compile(
 )
 
 
+_ANTIGRAVITY_CHILD_ID_RE = re.compile(
+    r'"conversation_?[iI]d"\s*:\s*"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})"'
+)
+_ANTIGRAVITY_SPAWN_TOOLS = frozenset({"swarm", "invoke_subagent"})
+
+
+def _is_antigravity_transcript_layout(session: Path) -> bool:
+    return (
+        session.name in ("transcript.jsonl", "transcript_full.jsonl")
+        and session.parent.name == "logs"
+        and session.parent.parent.name == ".system_generated"
+        and bool(SESSION_ID_RE.fullmatch(session.parent.parent.parent.name))
+    )
+
+
+def _antigravity_subagent_transcripts(session: Path) -> list[Path]:
+    """Sibling worker transcripts referenced by `swarm`/`invoke_subagent` results."""
+    session_dir = session.parent.parent.parent
+    brain_dir = session_dir.parent.resolve()
+    own_id = session_dir.name.lower()
+    raw_rows: list[dict[str, Any]] = []
+    with session.open(encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(row, dict):
+                raw_rows.append(row)
+    full_by_step: dict[int, dict[str, Any]] | None = None
+    children: dict[Path, None] = {}
+    pending_spawn_results = 0
+    for row in raw_rows:
+        kind = row.get("type")
+        if kind == "PLANNER_RESPONSE":
+            tcs = row.get("tool_calls")
+            if isinstance(tcs, list):
+                pending_spawn_results = sum(
+                    1
+                    for tc in tcs
+                    if isinstance(tc, dict)
+                    and tc.get("name") in _ANTIGRAVITY_SPAWN_TOOLS
+                )
+            else:
+                pending_spawn_results = 0
+        elif kind == "GENERIC":
+            is_spawn_result = pending_spawn_results > 0
+            if pending_spawn_results > 0:
+                pending_spawn_results -= 1
+            content = row.get("content")
+            if row.get("truncated_fields") and is_spawn_result:
+                full_path = session.with_name("transcript_full.jsonl")
+                if full_by_step is None and full_path.is_file():
+                    full_by_step = {}
+                    with full_path.open(encoding="utf-8", errors="replace") as fh:
+                        for line in fh:
+                            try:
+                                frow = json.loads(line)
+                            except json.JSONDecodeError:
+                                continue
+                            if isinstance(frow, dict) and isinstance(
+                                frow.get("step_index"), int
+                            ):
+                                full_by_step[frow["step_index"]] = frow
+                step_idx = row.get("step_index")
+                if full_by_step and isinstance(step_idx, int) and step_idx in full_by_step:
+                    content = full_by_step[step_idx].get("content")
+            text = content if isinstance(content, str) else json.dumps(content or "")
+            if not is_spawn_result and not (
+                '"status":"added"' in text or '"status": "added"' in text
+            ):
+                continue
+            for match in _ANTIGRAVITY_CHILD_ID_RE.finditer(text):
+                child_id = match.group(1)
+                if child_id.lower() == own_id:
+                    continue
+                candidate = (
+                    brain_dir
+                    / child_id
+                    / ".system_generated"
+                    / "logs"
+                    / "transcript.jsonl"
+                ).resolve()
+                if candidate.is_file() and candidate.is_relative_to(brain_dir):
+                    children[candidate] = None
+    return sorted(children)
+
+
 def subagent_transcripts(transcript: Path) -> list[Path]:
     """The session's subagent transcripts: Claude Code keeps each at
     `<session id>/subagents/agent-<agent id>.jsonl` beside `<session id>.jsonl`
     (agents an agent started included, in the same directory), and a Workflow's
     agents one level deeper, at `subagents/workflows/wf_*/agent-*.jsonl`. The
     `.meta.json` files and a workflow's `journal.jsonl` are no transcripts.
+    Antigravity ACP hosts keep sibling worker logs under
+    `<brain>/<child-uuid>/.system_generated/logs/transcript.jsonl`.
     Resolved first: a symlink to the session file names the real directory.
 
-    Only a session file named by its UUID has subagents: a converted transcript
-    (a `mktemp` file, or any other name) must not pick up a `subagents/`
-    directory somebody else created beside it."""
+    Only a session file named by its UUID (or using the Antigravity layout)
+    has subagents: a converted transcript (a `mktemp` file, or any other name)
+    must not pick up a `subagents/` directory somebody else created beside it."""
     session = transcript.resolve()
+    if _is_antigravity_transcript_layout(session):
+        return _antigravity_subagent_transcripts(session)
     if not SESSION_ID_RE.fullmatch(session.stem):
         return []
     directory = session.with_suffix("") / "subagents"

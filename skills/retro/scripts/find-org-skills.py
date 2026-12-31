@@ -52,6 +52,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+from collections.abc import Mapping
 import json
 import os
 import re
@@ -453,7 +454,9 @@ def collect_codex(
 
 
 def collect_t3(
-    user_home: Path, project_root: Path | None = None
+    user_home: Path,
+    project_root: Path | None = None,
+    environ: Mapping[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """Every skill the agents T3 Code runs can see, from their own roots.
 
@@ -462,6 +465,7 @@ def collect_t3(
     under ``project_root`` when given) is the honest answer; a provider T3 has
     not configured simply contributes nothing.
     """
+    env = {} if environ is None else environ
     roots: list[tuple[Path, tuple[str, ...]]] = [
         (user_home / ".agents" / "skills", ("*/SKILL.md",)),
         (user_home / ".codex" / "skills", ("*/SKILL.md", ".system/*/SKILL.md")),
@@ -470,7 +474,32 @@ def collect_t3(
         (user_home / ".gemini" / "config" / "skills", ("*/SKILL.md",)),
         (user_home / ".gemini" / "config" / "plugins", ("*/skills/*/SKILL.md",)),
         (user_home / ".config" / "muse" / "skills", ("*/SKILL.md",)),
+        (
+            user_home / ".t3" / "userdata" / "providers" / "antigravity",
+            (
+                "*/antigravity-acp/builtin/skills/*/SKILL.md",
+                "*/config/plugins/*/skills/*/SKILL.md",
+            ),
+        ),
     ]
+    if env.get("ANTIGRAVITY_APP_DATA_DIR"):
+        roots.append(
+            (
+                Path(env["ANTIGRAVITY_APP_DATA_DIR"]) / "builtin" / "skills",
+                ("*/SKILL.md",),
+            )
+        )
+    if env.get("GEMINI_HOME"):
+        gemini_home = Path(env["GEMINI_HOME"])
+        roots.append(
+            (
+                gemini_home / "antigravity-acp" / "builtin" / "skills",
+                ("*/SKILL.md",),
+            )
+        )
+        roots.append(
+            (gemini_home / "config" / "plugins", ("*/skills/*/SKILL.md",))
+        )
     if project_root is not None:
         roots.extend(
             (
@@ -649,7 +678,7 @@ def main() -> int:
             codex_home_given=args.codex_home is not None,
         )
     if host == "t3":
-        skills = collect_t3(Path.home(), Path.cwd())
+        skills = collect_t3(Path.home(), Path.cwd(), environ=os.environ)
     elif host == "codex":
         skills = codex_catalogue(
             args.codex_home

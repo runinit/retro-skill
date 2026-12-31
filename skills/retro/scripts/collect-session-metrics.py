@@ -344,6 +344,12 @@ def main() -> None:
         default="unknown",
         help="Does the parent counter already include the supplied children?",
     )
+    parser.add_argument(
+        "--output-format",
+        choices=("json",),
+        default="json",
+        help="Output format (JSON only; accepted for CLI parity with other retro scripts).",
+    )
     args = parser.parse_args()
     reports = []
     try:

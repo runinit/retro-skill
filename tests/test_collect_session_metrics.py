@@ -221,6 +221,27 @@ class MetricsTest(unittest.TestCase):
             150,
         )
 
+    def test_accepts_output_format_json_flag(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "session.jsonl"
+            path.write_text('{"type":"user","message":{"content":"hi"}}\n', encoding="utf-8")
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT),
+                    "--transcript-file",
+                    str(path),
+                    "--output-format",
+                    "json",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        parsed = json.loads(result.stdout)
+        self.assertEqual(parsed["schema_version"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

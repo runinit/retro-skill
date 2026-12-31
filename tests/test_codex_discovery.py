@@ -54,6 +54,29 @@ class CodexDiscoveryTest(unittest.TestCase):
         rows = discovery.collect_t3(self.home.parent)
         self.assertEqual({r["name"] for r in rows}, {"local", "builtin", "claude-one"})
 
+    def test_t3_union_includes_antigravity_builtin_and_plugin_skills_deduplicated(self):
+        user_home = self.home.parent
+        ag_root = user_home / ".t3/userdata/providers/antigravity/inst1"
+        self.skill(
+            ag_root / "antigravity-acp/builtin/skills/native_swarm/SKILL.md",
+            "native_swarm",
+            "Swarm orchestrator",
+        )
+        self.skill(
+            ag_root / "config/plugins/ponytail/skills/ponytail/SKILL.md",
+            "ponytail",
+            "Minimal changes",
+        )
+        rows = discovery.collect_t3(
+            user_home,
+            environ={
+                "ANTIGRAVITY_APP_DATA_DIR": str(ag_root / "antigravity-acp"),
+                "GEMINI_HOME": str(ag_root),
+            },
+        )
+        names = [r["name"] for r in rows]
+        self.assertEqual(names, ["native_swarm", "ponytail"])
+
     def test_recorded_version_wins_over_newer_cached_copy(self):
         for version in ("1.0.0", "2.0.0"):
             self.skill(

@@ -357,7 +357,7 @@ remedies differ and one message for both sends you fixing the wrong one.
 
 ### Antigravity ACP transcript
 
-Antigravity ACP hosts write step-indexed records (`USER_INPUT`, `PLANNER_RESPONSE`, `GENERIC`, `CHECKPOINT`, `SYSTEM_MESSAGE`) under `<brain>/<session-id>/.system_generated/logs/transcript.jsonl` (with overflow fields in sibling `transcript_full.jsonl`). `detect-mechanical.py`, `collect-review-findings.py` (via `derive-session-scope.py`), and `collect-session-metrics.py` auto-detect Antigravity ACP files and normalize them via `scripts/antigravity-transcript.py`; `--transcript-file <transcript.jsonl>` works directly, and `uv run "${CLAUDE_SKILL_DIR}/scripts/antigravity-transcript.py" --transcript-file <transcript.jsonl> [--match "<token>"]` emits the normalized Claude-shaped JSONL explicitly.
+Antigravity ACP hosts write step-indexed records (`USER_INPUT`, `PLANNER_RESPONSE`, `GENERIC`, `CHECKPOINT`, `SYSTEM_MESSAGE`) under `<brain>/<session-id>/.system_generated/logs/transcript.jsonl` (with overflow fields in sibling `transcript_full.jsonl`). `detect-mechanical.py`, `collect-review-findings.py` (via `derive-session-scope.py`, which also discovers sibling worker transcripts referenced by `swarm` and `invoke_subagent` results), and `collect-session-metrics.py` auto-detect Antigravity ACP files and normalize them via `scripts/antigravity-transcript.py`; `--transcript-file <transcript.jsonl>` works directly, and `uv run "${CLAUDE_SKILL_DIR}/scripts/antigravity-transcript.py" --transcript-file <transcript.jsonl> [--match "<token>"]` emits the normalized Claude-shaped JSONL explicitly.
 
 ### Codex rollout
 
@@ -573,7 +573,7 @@ Measure comparable tasks and total effort; a missing measurement is unknown.
 
 Read `references/session-metrics.md` when making a material time, cost or
 effectiveness claim. `scripts/collect-session-metrics.py --transcript-file <raw
-or normalized JSONL>` preserves recorded usage, observed time and available
+or normalized JSONL> [--output-format json]` (JSON-only) preserves recorded usage, observed time and available
 configuration provenance. Costs, active time, human waiting, unmeasured stages
 and unsupported counters stay unknown. A timestamp span is not time to an
 accepted result. Parent/child containment needs evidence; parallel intervals
