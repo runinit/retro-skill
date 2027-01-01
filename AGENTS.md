@@ -23,6 +23,7 @@ LLM-driven session retrospection skill. Detects friction in agent sessions and m
 - `skills/retro/scripts/collect-session-metrics.py` — Normalizes recorded usage, observed time and provenance; unknown costs and parent/child counter overlap remain explicit
 - `skills/retro/scripts/find-org-skills.py` — Skill discovery: every marketplace skill, installed or not
 - `skills/retro/scripts/host_registry.py` — One table of the hosts retro runs on: ids, per-host signal gating (the non-Claude signal set), env markers and native readers
+- `skills/retro/scripts/retro_common.py` — Shared stdlib helpers (ISO UTC timestamps, git env stripping and `.bare` lookup, request-log/synthetic-user checks, tool-result text) imported by the scripts beside it (not a command)
 - `skills/retro/scripts/find-installed-skills.sh` — Installed-only detail (paths, git remotes)
 - `skills/retro/scripts/scan-cross-session.py` — Cross-session JSONL scanner (Schicht-C)
 - `skills/retro/references/prior-attempts.md` — Find previous interventions through scoped memories, session indexes and original records

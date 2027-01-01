@@ -77,19 +77,14 @@ from typing import Any
 # path, so they add scripts/ themselves.
 try:
     from host_registry import detect_host
+    from retro_common import clean_git_env
 except ImportError:  # pragma: no cover - only when loaded outside its directory
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from host_registry import detect_host
+    from retro_common import clean_git_env
 
 
 CODEX_CLI_TIMEOUT_SECONDS = 5
-_GIT_ENV_STRIP = (
-    "GIT_DIR",
-    "GIT_WORK_TREE",
-    "GIT_COMMON_DIR",
-    "GIT_INDEX_FILE",
-    "GIT_OBJECT_DIRECTORY",
-)
 _USERINFO_RE = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]*://)[^/?#]*@")
 
 
@@ -577,11 +572,6 @@ def installed_search_dirs(
     return list(dict.fromkeys(p for p in candidates if p.is_dir()))
 
 
-def _clean_git_env(environ: Mapping[str, str]) -> dict[str, str]:
-    """Copy environ without git hook variables that outrank `git -C`."""
-    return {k: v for k, v in environ.items() if k not in _GIT_ENV_STRIP}
-
-
 def _strip_userinfo(url: str) -> str:
     """Remove any embedded userinfo (e.g. token) from a URL's authority."""
     return _USERINFO_RE.sub(r"\1", url)
@@ -645,7 +635,7 @@ def _extract_repo_url(
         if isinstance(url, str) and url:
             return _strip_userinfo(url.strip())
 
-    git_env = _clean_git_env(environ)
+    git_env = clean_git_env(environ)
     for root in (resolved_root, real_plugin_root):
         url = _git_remote_origin(root, git_env)
         if url:
