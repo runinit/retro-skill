@@ -401,12 +401,16 @@ def _tool_use(
 
 
 def _tool_result(tool_id: str | None, output: str, is_error: bool) -> dict:
-    return {
+    block: dict[str, Any] = {
         "type": "tool_result",
         "tool_use_id": tool_id,
         "content": _snippet(output),
         "is_error": is_error,
     }
+    if len(output) > RESULT_CHARS:
+        block["content_chars"] = len(output)
+        block["truncated"] = True
+    return block
 
 
 def _v2_output(state: dict) -> str:

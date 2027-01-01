@@ -916,6 +916,36 @@ class TestSchichtA(unittest.TestCase):
         big = "x" * 10000
         evs = tool_use_pair("u1", "Bash", {"command": "cat huge"}, big)
         self.assert_signal(evs, "A3")
+        findings = detect.signal_verbose_results(detect.extract_tool_uses(evs))
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(findings[0]["bytes"], 10000)
+        self.assertNotIn("truncated", findings[0])
+
+    def test_A3_preserves_pre_truncation_size_and_flag(self):
+        evs = tool_use_pair("u1", "Bash", {"command": "cat huge"}, "x" * 6003)
+        block = evs[1]["message"]["content"][0]
+        block["content_chars"] = 47155
+        block["truncated"] = True
+        findings = detect.signal_verbose_results(detect.extract_tool_uses(evs))
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(findings[0]["bytes"], 47155)
+        self.assertTrue(findings[0]["truncated"])
+
+    def test_A3_ignores_invalid_or_smaller_content_chars(self):
+        evs_bool = tool_use_pair("u1", "Bash", {"command": "cat huge"}, "x" * 6003)
+        evs_bool[1]["message"]["content"][0]["content_chars"] = True
+        self.assertEqual(
+            detect.signal_verbose_results(detect.extract_tool_uses(evs_bool))[0][
+                "bytes"
+            ],
+            6003,
+        )
+
+        evs_small = tool_use_pair("u2", "Bash", {"command": "cat huge"}, "x" * 6003)
+        evs_small[1]["message"]["content"][0]["content_chars"] = 10
+        findings = detect.signal_verbose_results(detect.extract_tool_uses(evs_small))
+        self.assertEqual(findings[0]["bytes"], 6003)
+        self.assertNotIn("truncated", findings[0])
 
     def test_A6_user_correction(self):
         evs = [user_msg("no, that's wrong")]
