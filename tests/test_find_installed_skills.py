@@ -350,6 +350,40 @@ class FindInstalledSkillsTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 2)
                 self.assertEqual(result.stdout, "")
 
+    def test_paths_with_spaces_and_omitted_project_does_not_scan_cwd(self):
+        project = self.home / "my repo"
+        codex_home = self.home / "my codex"
+        _write_skill(codex_home / "skills", "spaced-codex", "SC")
+        _write_skill(project / ".agents" / "skills", "spaced-proj", "SP")
+        _write_skill(project / ".claude" / "skills", "spaced-claude", "SCL")
+
+        with_project = self._run_cli(
+            "--host", "t3", "--project", str(project), CODEX_HOME=str(codex_home)
+        )
+        self.assertEqual(with_project.returncode, 0, with_project.stderr)
+        self.assertEqual(
+            {s["name"] for s in json.loads(with_project.stdout)},
+            {"spaced-codex", "spaced-proj", "spaced-claude"},
+        )
+
+        without_project = subprocess.run(
+            ["bash", str(SCRIPT), "--host", "t3"],
+            cwd=str(project),
+            capture_output=True,
+            text=True,
+            check=False,
+            env={
+                **_clean_host_env(),
+                "HOME": str(self.home),
+                "CODEX_HOME": str(codex_home),
+            },
+        )
+        self.assertEqual(without_project.returncode, 0, without_project.stderr)
+        self.assertEqual(
+            {s["name"] for s in json.loads(without_project.stdout)},
+            {"spaced-codex"},
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

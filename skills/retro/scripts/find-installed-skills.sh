@@ -73,105 +73,51 @@ if [ -n "$PROJECT_DIR" ] && [ ! -d "$PROJECT_DIR" ]; then
   PROJECT_DIR=""
 fi
 
-if [ "$HOST" = "auto" ]; then
-  # Resolve via host_registry.py so env markers and precedence live in one place.
-  # shellcheck disable=SC2016  # $-free Python source, single quotes intended
-  HOST=$(uv run --no-project --python '>=3.11' python -c '
+# Resolve HOST and SEARCH_PATHS via host_registry.py and find-org-skills.py
+# so markers, precedence, and per-host skill roots live in one place.
+# shellcheck disable=SC2016  # $-free Python source, single quotes intended
+RESOLVE_HOST_AND_DIRS='
 import importlib.util, os, sys
-spec = importlib.util.spec_from_file_location("host_registry", sys.argv[1])
-hr = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(hr)
-print(hr.detect_host(os.environ, claude_home_given=bool(os.environ.get("CLAUDE_HOME"))))
-' "$SCRIPT_DIR/host_registry.py")
-fi
+from pathlib import Path
+
+def _load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+hr = _load("host_registry", sys.argv[1])
+fos = _load("find_org_skills", sys.argv[2])
+host = sys.argv[3]
+project_dir = sys.argv[4]
+if host == "auto":
+    host = hr.detect_host(
+        os.environ, claude_home_given=bool(os.environ.get("CLAUDE_HOME"))
+    )
+project_root = Path(project_dir) if project_dir else None
+dirs = fos.installed_search_dirs(host, Path.home(), project_root, os.environ)
+out = sys.stdout.buffer
+out.write(host.encode("utf-8") + b"\0")
+for d in dirs:
+    out.write(os.fsencode(d) + b"\0")
+'
+
+DISCOVERY_OUT=$(mktemp)
+trap 'rm -f "$DISCOVERY_OUT"' EXIT
+uv run --no-project --python '>=3.11' python -c "$RESOLVE_HOST_AND_DIRS" \
+  "$SCRIPT_DIR/host_registry.py" "$SCRIPT_DIR/find-org-skills.py" "$HOST" "$PROJECT_DIR" \
+  >"$DISCOVERY_OUT"
 
 SEARCH_PATHS=()
-add_dir() {
-  if [ -d "$1" ]; then
-    SEARCH_PATHS+=("$1")
-  fi
-}
-
-case "$HOST" in
-  claude)
-    CLAUDE_HOME="${CLAUDE_HOME:-$HOME/.claude}"
-    if [ -n "$PROJECT_DIR" ]; then
-      add_dir "$PROJECT_DIR/.claude/skills"
-    fi
-    add_dir "$CLAUDE_HOME/skills"
-    # Plugin cache layout: <marketplace>/<plugin>/<version>/skills/
-    for d in "$CLAUDE_HOME"/plugins/cache/*/*/*/skills; do
-      if [ -d "$d" ]; then SEARCH_PATHS+=("$d"); fi
-    done
-    # Older / alternative cache layout: <marketplace>/<plugin>/skills/
-    for d in "$CLAUDE_HOME"/plugins/cache/*/*/skills; do
-      if [ -d "$d" ]; then SEARCH_PATHS+=("$d"); fi
-    done
-    ;;
-  codex)
-    CODEX_HOME="${CODEX_HOME:-$HOME/.codex}"
-    if [ -n "$PROJECT_DIR" ]; then
-      add_dir "$PROJECT_DIR/.agents/skills"
-    fi
-    add_dir "$CODEX_HOME/skills"
-    add_dir "$CODEX_HOME/skills/.system"
-    add_dir "$HOME/.agents/skills"
-    ;;
-  antigravity)
-    if [ -n "$PROJECT_DIR" ]; then
-      add_dir "$PROJECT_DIR/.agents/skills"
-      add_dir "$PROJECT_DIR/.claude/skills"
-    fi
-    add_dir "$HOME/.gemini/config/skills"
-    for d in "$HOME"/.gemini/config/plugins/*/skills; do
-      if [ -d "$d" ]; then SEARCH_PATHS+=("$d"); fi
-    done
-    add_dir "$HOME/.agents/skills"
-    if [ -n "${ANTIGRAVITY_APP_DATA_DIR:-}" ]; then
-      add_dir "$ANTIGRAVITY_APP_DATA_DIR/builtin/skills"
-    fi
-    if [ -n "${GEMINI_HOME:-}" ]; then
-      add_dir "$GEMINI_HOME/antigravity-acp/builtin/skills"
-      add_dir "$GEMINI_HOME/config/skills"
-      for d in "$GEMINI_HOME"/config/plugins/*/skills; do
-        if [ -d "$d" ]; then SEARCH_PATHS+=("$d"); fi
-      done
-    fi
-    ;;
-  t3)
-    CODEX_HOME="${CODEX_HOME:-$HOME/.codex}"
-    if [ -n "$PROJECT_DIR" ]; then
-      add_dir "$PROJECT_DIR/.agents/skills"
-      add_dir "$PROJECT_DIR/.claude/skills"
-    fi
-    add_dir "$HOME/.agents/skills"
-    add_dir "$CODEX_HOME/skills"
-    add_dir "$CODEX_HOME/skills/.system"
-    add_dir "$HOME/.claude/skills"
-    add_dir "$HOME/.config/opencode/skills"
-    add_dir "$HOME/.gemini/config/skills"
-    for d in "$HOME"/.gemini/config/plugins/*/skills; do
-      if [ -d "$d" ]; then SEARCH_PATHS+=("$d"); fi
-    done
-    add_dir "$HOME/.config/muse/skills"
-    for d in "$HOME"/.t3/userdata/providers/antigravity/*/antigravity-acp/builtin/skills; do
-      if [ -d "$d" ]; then SEARCH_PATHS+=("$d"); fi
-    done
-    for d in "$HOME"/.t3/userdata/providers/antigravity/*/config/plugins/*/skills; do
-      if [ -d "$d" ]; then SEARCH_PATHS+=("$d"); fi
-    done
-    if [ -n "${ANTIGRAVITY_APP_DATA_DIR:-}" ]; then
-      add_dir "$ANTIGRAVITY_APP_DATA_DIR/builtin/skills"
-    fi
-    if [ -n "${GEMINI_HOME:-}" ]; then
-      add_dir "$GEMINI_HOME/antigravity-acp/builtin/skills"
-      add_dir "$GEMINI_HOME/config/skills"
-      for d in "$GEMINI_HOME"/config/plugins/*/skills; do
-        if [ -d "$d" ]; then SEARCH_PATHS+=("$d"); fi
-      done
-    fi
-    ;;
-esac
+{
+  IFS= read -r -d '' HOST || {
+    echo "find-installed-skills.sh: failed to resolve host and search dirs" >&2
+    exit 2
+  }
+  while IFS= read -r -d '' d; do
+    SEARCH_PATHS+=("$d")
+  done
+} <"$DISCOVERY_OUT"
 
 if [ ${#SEARCH_PATHS[@]} -eq 0 ]; then
   echo "[]"

@@ -66,6 +66,24 @@ class CodexDiscoveryTest(unittest.TestCase):
         rows = discovery.collect_t3(self.home.parent)
         self.assertEqual({r["name"] for r in rows}, {"local", "builtin", "claude-one"})
 
+    def test_t3_honors_codex_home_in_environ(self):
+        user_home = self.home.parent
+        custom_codex = user_home / "custom-codex"
+        self.skill(self.home / "skills/default/SKILL.md", "default", "Default Codex")
+        self.skill(custom_codex / "skills/custom/SKILL.md", "custom", "Custom Codex")
+        self.skill(
+            custom_codex / "skills/.system/custom-sys/SKILL.md",
+            "custom-sys",
+            "Custom system",
+        )
+        rows = discovery.collect_t3(
+            user_home, environ={"CODEX_HOME": str(custom_codex)}
+        )
+        self.assertEqual({r["name"] for r in rows}, {"custom", "custom-sys"})
+        self.assertEqual(
+            {r["name"] for r in discovery.collect_t3(user_home)}, {"default"}
+        )
+
     def test_t3_union_includes_antigravity_builtin_and_plugin_skills_deduplicated(self):
         user_home = self.home.parent
         ag_root = user_home / ".t3/userdata/providers/antigravity/inst1"

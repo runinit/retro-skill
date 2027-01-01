@@ -803,5 +803,126 @@ class CollectT3(unittest.TestCase):
         )
 
 
+class InstalledSearchDirsTest(unittest.TestCase):
+    def test_claude_search_dirs_respect_project_root_and_cache_layouts(self):
+        home = Path(tempfile.mkdtemp())
+        project = Path(tempfile.mkdtemp())
+        claude_home = Path(tempfile.mkdtemp())
+        for d in (home, project, claude_home):
+            self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+
+        user_skills = claude_home / "skills"
+        versioned = claude_home / "plugins" / "cache" / "mp" / "p" / "1.0.0" / "skills"
+        unversioned = claude_home / "plugins" / "cache" / "mp" / "p" / "skills"
+        proj_skills = project / ".claude" / "skills"
+        for d in (user_skills, versioned, unversioned, proj_skills):
+            d.mkdir(parents=True)
+
+        self.assertEqual(
+            fos.installed_search_dirs(
+                "claude",
+                home,
+                project_root=None,
+                environ={"CLAUDE_HOME": str(claude_home)},
+            ),
+            [user_skills, versioned, unversioned],
+        )
+        self.assertEqual(
+            fos.installed_search_dirs(
+                "claude", home, project_root=project, claude_home=claude_home
+            ),
+            [proj_skills, user_skills, versioned, unversioned],
+        )
+
+    def test_non_claude_search_dirs_match_skill_roots_for_host(self):
+        home = Path(tempfile.mkdtemp())
+        project = Path(tempfile.mkdtemp())
+        codex_home = Path(tempfile.mkdtemp())
+        app_data = Path(tempfile.mkdtemp())
+        gemini_home = Path(tempfile.mkdtemp())
+        for d in (home, project, codex_home, app_data, gemini_home):
+            self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+
+        existing = (
+            home / ".agents" / "skills",
+            codex_home / "skills",
+            codex_home / "skills" / ".system",
+            home / ".claude" / "skills",
+            home / ".config" / "opencode" / "skills",
+            home / ".config" / "muse" / "skills",
+            home / ".gemini" / "config" / "skills",
+            home / ".gemini" / "config" / "plugins" / "p1" / "skills",
+            home
+            / ".t3"
+            / "userdata"
+            / "providers"
+            / "antigravity"
+            / "inst1"
+            / "antigravity-acp"
+            / "builtin"
+            / "skills",
+            home
+            / ".t3"
+            / "userdata"
+            / "providers"
+            / "antigravity"
+            / "inst1"
+            / "config"
+            / "plugins"
+            / "p2"
+            / "skills",
+            app_data / "builtin" / "skills",
+            gemini_home / "antigravity-acp" / "builtin" / "skills",
+            gemini_home / "config" / "skills",
+            gemini_home / "config" / "plugins" / "p3" / "skills",
+            project / ".agents" / "skills",
+            project / ".claude" / "skills",
+        )
+        for d in existing:
+            d.mkdir(parents=True, exist_ok=True)
+        # Default ~/.codex must not leak into t3 when CODEX_HOME overrides it.
+        (home / ".codex" / "skills").mkdir(parents=True)
+
+        env = {
+            "CODEX_HOME": str(codex_home),
+            "ANTIGRAVITY_APP_DATA_DIR": str(app_data),
+            "GEMINI_HOME": str(gemini_home),
+        }
+        for host in ("codex", "antigravity", "t3"):
+            for proj in (None, project):
+                with self.subTest(host=host, project_root=proj):
+                    expected: list[Path] = []
+                    for root, patterns in fos.skill_roots_for_host(
+                        host, home, project_root=proj, environ=env
+                    ):
+                        for pattern in patterns:
+                            if pattern == "*/SKILL.md":
+                                if root.is_dir():
+                                    expected.append(root)
+                            elif pattern.endswith("/*/SKILL.md"):
+                                prefix = pattern.removesuffix("/*/SKILL.md")
+                                expected.extend(
+                                    p for p in sorted(root.glob(prefix)) if p.is_dir()
+                                )
+                    self.assertEqual(
+                        fos.installed_search_dirs(
+                            host, home, project_root=proj, environ=env
+                        ),
+                        list(dict.fromkeys(expected)),
+                    )
+        self.assertNotIn(
+            home / ".codex" / "skills",
+            fos.installed_search_dirs("t3", home, project_root=None, environ=env),
+        )
+        self.assertIn(
+            codex_home / "skills",
+            fos.installed_search_dirs("t3", home, project_root=None, environ=env),
+        )
+        self.assertNotIn(
+            project / ".agents" / "skills",
+            fos.installed_search_dirs("t3", home, project_root=None, environ=env),
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

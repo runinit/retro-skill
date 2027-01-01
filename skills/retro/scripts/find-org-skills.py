@@ -31,7 +31,7 @@ and repo-local `.agents/skills` and `.claude/skills` under `--project` (or the
 current working directory).
 
 On T3 Code, keeps no catalogue of its own: reads the union of the skill roots
-of the agents it runs (`~/.agents/skills`, `~/.codex/skills`, `~/.claude/skills`,
+of the agents it runs (`~/.agents/skills`, `<codex-home>/skills`, `~/.claude/skills`,
 `~/.config/opencode/skills`, `~/.gemini/config/skills`,
 `~/.gemini/config/plugins/*/skills`, `~/.config/muse/skills`, and optional
 `$ANTIGRAVITY_APP_DATA_DIR` / `$GEMINI_HOME` roots), plus repo-local
@@ -448,6 +448,127 @@ def collect(claude_home: Path) -> list[dict[str, Any]]:
     return out
 
 
+def _antigravity_roots(
+    user_home: Path, environ: Mapping[str, str]
+) -> list[tuple[Path, tuple[str, ...]]]:
+    """Antigravity user and env-configured skill roots."""
+    roots: list[tuple[Path, tuple[str, ...]]] = [
+        (user_home / ".gemini" / "config" / "skills", ("*/SKILL.md",)),
+        (user_home / ".gemini" / "config" / "plugins", ("*/skills/*/SKILL.md",)),
+    ]
+    if environ.get("ANTIGRAVITY_APP_DATA_DIR"):
+        roots.append(
+            (
+                Path(environ["ANTIGRAVITY_APP_DATA_DIR"]) / "builtin" / "skills",
+                ("*/SKILL.md",),
+            )
+        )
+    if environ.get("GEMINI_HOME"):
+        gemini_home = Path(environ["GEMINI_HOME"])
+        roots.extend(
+            (
+                (
+                    gemini_home / "antigravity-acp" / "builtin" / "skills",
+                    ("*/SKILL.md",),
+                ),
+                (gemini_home / "config" / "skills", ("*/SKILL.md",)),
+                (gemini_home / "config" / "plugins", ("*/skills/*/SKILL.md",)),
+            )
+        )
+    return roots
+
+
+def skill_roots_for_host(
+    host: str,
+    user_home: Path,
+    project_root: Path | None = None,
+    environ: Mapping[str, str] | None = None,
+    codex_home: Path | None = None,
+) -> tuple[tuple[Path, tuple[str, ...]], ...]:
+    """Canonical `(root, glob_patterns)` table for codex, antigravity, and t3."""
+    env = {} if environ is None else environ
+    codex_root = codex_home or Path(env.get("CODEX_HOME") or str(user_home / ".codex"))
+    if host == "codex":
+        roots: list[tuple[Path, tuple[str, ...]]] = [
+            (codex_root / "skills", ("*/SKILL.md", ".system/*/SKILL.md")),
+            (user_home / ".agents" / "skills", ("*/SKILL.md",)),
+        ]
+        if project_root is not None:
+            roots.append((project_root / ".agents" / "skills", ("*/SKILL.md",)))
+        return tuple(dict.fromkeys(roots))
+    if host == "antigravity":
+        ag_roots = _antigravity_roots(user_home, env)
+        roots = [
+            *ag_roots[:2],
+            (user_home / ".agents" / "skills", ("*/SKILL.md",)),
+            *ag_roots[2:],
+        ]
+    elif host == "t3":
+        roots = [
+            (user_home / ".agents" / "skills", ("*/SKILL.md",)),
+            (codex_root / "skills", ("*/SKILL.md", ".system/*/SKILL.md")),
+            (user_home / ".claude" / "skills", ("*/SKILL.md",)),
+            (user_home / ".config" / "opencode" / "skills", ("*/SKILL.md",)),
+            (user_home / ".config" / "muse" / "skills", ("*/SKILL.md",)),
+            (
+                user_home / ".t3" / "userdata" / "providers" / "antigravity",
+                (
+                    "*/antigravity-acp/builtin/skills/*/SKILL.md",
+                    "*/config/plugins/*/skills/*/SKILL.md",
+                ),
+            ),
+            *_antigravity_roots(user_home, env),
+        ]
+    else:
+        raise ValueError(f"unsupported host: {host!r}")
+    if project_root is not None:
+        roots.extend(
+            (
+                (project_root / ".agents" / "skills", ("*/SKILL.md",)),
+                (project_root / ".claude" / "skills", ("*/SKILL.md",)),
+            )
+        )
+    return tuple(dict.fromkeys(roots))
+
+
+def installed_search_dirs(
+    host: str,
+    user_home: Path,
+    project_root: Path | None = None,
+    environ: Mapping[str, str] | None = None,
+    claude_home: Path | None = None,
+    codex_home: Path | None = None,
+) -> list[Path]:
+    """Existing directories to scan for installed `<dir>/*/SKILL.md` skills."""
+    env = {} if environ is None else environ
+    candidates: list[Path] = []
+    if host == "claude":
+        claude_root = claude_home or Path(
+            env.get("CLAUDE_HOME") or str(user_home / ".claude")
+        )
+        if project_root is not None:
+            candidates.append(project_root / ".claude" / "skills")
+        candidates.append(claude_root / "skills")
+        candidates.extend(sorted(claude_root.glob("plugins/cache/*/*/*/skills")))
+        candidates.extend(sorted(claude_root.glob("plugins/cache/*/*/skills")))
+    else:
+        for root, patterns in skill_roots_for_host(
+            host,
+            user_home,
+            project_root=project_root,
+            environ=env,
+            codex_home=codex_home,
+        ):
+            for pattern in patterns:
+                if pattern == "*/SKILL.md":
+                    candidates.append(root)
+                elif pattern.endswith("/*/SKILL.md"):
+                    candidates.extend(
+                        sorted(root.glob(pattern.removesuffix("/*/SKILL.md")))
+                    )
+    return list(dict.fromkeys(p for p in candidates if p.is_dir()))
+
+
 def collect_codex(
     codex_home: Path,
     plugins: dict[str, Any],
@@ -456,19 +577,16 @@ def collect_codex(
     project_root: Path | None = None,
 ) -> list[dict[str, Any]]:
     """Native CLI catalogue plus standalone skills; never guess cache versions."""
-    roots: list[tuple[Path, tuple[str, ...]]] = [
-        (codex_home / "skills", ("*/SKILL.md", ".system/*/SKILL.md")),
-        (user_home / ".agents" / "skills", ("*/SKILL.md",)),
-    ]
-    if project_root is not None:
-        roots.append((project_root / ".agents" / "skills", ("*/SKILL.md",)))
+    roots = skill_roots_for_host(
+        "codex", user_home, project_root=project_root, codex_home=codex_home
+    )
     return _collect_codex(
         codex_home,
         plugins,
         user_home,
         coverage,
         "codex",
-        tuple(roots),
+        roots,
     )
 
 
@@ -478,38 +596,11 @@ def collect_antigravity(
     environ: Mapping[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """Every local skill visible to Antigravity, deduplicated by real path."""
-    env = {} if environ is None else environ
-    roots: list[tuple[Path, tuple[str, ...]]] = [
-        (user_home / ".gemini" / "config" / "skills", ("*/SKILL.md",)),
-        (user_home / ".gemini" / "config" / "plugins", ("*/skills/*/SKILL.md",)),
-        (user_home / ".agents" / "skills", ("*/SKILL.md",)),
-    ]
-    if env.get("ANTIGRAVITY_APP_DATA_DIR"):
-        roots.append(
-            (
-                Path(env["ANTIGRAVITY_APP_DATA_DIR"]) / "builtin" / "skills",
-                ("*/SKILL.md",),
-            )
-        )
-    if env.get("GEMINI_HOME"):
-        gemini_home = Path(env["GEMINI_HOME"])
-        roots.append(
-            (
-                gemini_home / "antigravity-acp" / "builtin" / "skills",
-                ("*/SKILL.md",),
-            )
-        )
-        roots.append((gemini_home / "config" / "skills", ("*/SKILL.md",)))
-        roots.append((gemini_home / "config" / "plugins", ("*/skills/*/SKILL.md",)))
-    if project_root is not None:
-        roots.extend(
-            (
-                (project_root / ".agents" / "skills", ("*/SKILL.md",)),
-                (project_root / ".claude" / "skills", ("*/SKILL.md",)),
-            )
-        )
+    roots = skill_roots_for_host(
+        "antigravity", user_home, project_root=project_root, environ=environ
+    )
     return _collect_codex(
-        user_home / ".codex", {}, user_home, "local-skills", "antigravity", tuple(roots)
+        user_home / ".codex", {}, user_home, "local-skills", "antigravity", roots
     )
 
 
@@ -525,49 +616,11 @@ def collect_t3(
     under ``project_root`` when given) is the honest answer; a provider T3 has
     not configured simply contributes nothing.
     """
-    env = {} if environ is None else environ
-    roots: list[tuple[Path, tuple[str, ...]]] = [
-        (user_home / ".agents" / "skills", ("*/SKILL.md",)),
-        (user_home / ".codex" / "skills", ("*/SKILL.md", ".system/*/SKILL.md")),
-        (user_home / ".claude" / "skills", ("*/SKILL.md",)),
-        (user_home / ".config" / "opencode" / "skills", ("*/SKILL.md",)),
-        (user_home / ".gemini" / "config" / "skills", ("*/SKILL.md",)),
-        (user_home / ".gemini" / "config" / "plugins", ("*/skills/*/SKILL.md",)),
-        (user_home / ".config" / "muse" / "skills", ("*/SKILL.md",)),
-        (
-            user_home / ".t3" / "userdata" / "providers" / "antigravity",
-            (
-                "*/antigravity-acp/builtin/skills/*/SKILL.md",
-                "*/config/plugins/*/skills/*/SKILL.md",
-            ),
-        ),
-    ]
-    if env.get("ANTIGRAVITY_APP_DATA_DIR"):
-        roots.append(
-            (
-                Path(env["ANTIGRAVITY_APP_DATA_DIR"]) / "builtin" / "skills",
-                ("*/SKILL.md",),
-            )
-        )
-    if env.get("GEMINI_HOME"):
-        gemini_home = Path(env["GEMINI_HOME"])
-        roots.append(
-            (
-                gemini_home / "antigravity-acp" / "builtin" / "skills",
-                ("*/SKILL.md",),
-            )
-        )
-        roots.append((gemini_home / "config" / "skills", ("*/SKILL.md",)))
-        roots.append((gemini_home / "config" / "plugins", ("*/skills/*/SKILL.md",)))
-    if project_root is not None:
-        roots.extend(
-            (
-                (project_root / ".agents" / "skills", ("*/SKILL.md",)),
-                (project_root / ".claude" / "skills", ("*/SKILL.md",)),
-            )
-        )
+    roots = skill_roots_for_host(
+        "t3", user_home, project_root=project_root, environ=environ
+    )
     return _collect_codex(
-        user_home / ".codex", {}, user_home, "local-skills", "t3", tuple(roots)
+        user_home / ".codex", {}, user_home, "local-skills", "t3", roots
     )
 
 
