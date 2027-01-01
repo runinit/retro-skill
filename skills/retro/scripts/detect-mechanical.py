@@ -252,6 +252,9 @@ A1_BENIGN = re.compile(
     r"|\bgood\b.*\bsignature\b",
     re.IGNORECASE,
 )
+# Tools whose successful output is file or search content, not diagnostics.
+# Source code can legitimately contain `error:` lines; real failures set `is_error=True`.
+A1_CONTENT_INSPECTION_TOOLS = frozenset({"Read", "Glob", "Grep"})
 LARGE_TOOL_RESULT_BYTES = 5000
 DEFAULT_RETRY_WINDOW = 5  # turns
 DEFAULT_SEQ_NGRAM = 3
@@ -1317,7 +1320,11 @@ def signal_tool_errors(tool_uses) -> list[dict]:
         # failure). Only the text-based fallback is gated by A1_BENIGN, so
         # success output that merely contains the word "error" ("0 errors",
         # "all checks passed") is not flagged.
-        if is_error or (A1_ERROR_MARKER.search(head) and not A1_BENIGN.search(head)):
+        if is_error or (
+            name not in A1_CONTENT_INSPECTION_TOOLS
+            and A1_ERROR_MARKER.search(head)
+            and not A1_BENIGN.search(head)
+        ):
             out.append(
                 {
                     "signal": "A1",
@@ -1670,14 +1677,36 @@ def signal_skill_reminder_vs_invoke(events) -> list[dict]:
     return out
 
 
+def _pos_int(value: Any) -> int | None:
+    if type(value) is int and value > 0:
+        return value
+    if isinstance(value, str):
+        stripped = value.strip()
+        if stripped.isdigit():
+            parsed = int(stripped)
+            return parsed if parsed > 0 else None
+    return None
+
+
+def _tool_file_path(inp: dict) -> str:
+    if not isinstance(inp, dict):
+        return ""
+    for key in ("file_path", "path", "Path"):
+        val = inp.get(key)
+        if isinstance(val, str) and val:
+            return val
+    return ""
+
+
 def _edited_paths(name: str, inp: dict) -> list[str]:
     """The files a tool call edits."""
     if name in ("Edit", "Write", "MultiEdit"):
-        return [inp.get("file_path", "")]
+        path = _tool_file_path(inp)
+        return [path] if path else []
     if name == "Patch":
         # opencode's patch tool, as `opencode-transcript.py` renders it: one
         # call that edits every file its headers name.
-        return list(inp.get("file_paths", []))
+        return [p for p in inp.get("file_paths", []) if isinstance(p, str) and p]
     return []
 
 
@@ -1688,9 +1717,15 @@ READ_DEFAULT_LIMIT = 2000
 
 def _read_range(inp: dict) -> tuple[int, int]:
     """The 1-based, inclusive line range a Read call covers."""
-    offset, limit = inp.get("offset"), inp.get("limit")
-    start = offset if isinstance(offset, int) and offset > 0 else 1
-    count = limit if isinstance(limit, int) and limit > 0 else READ_DEFAULT_LIMIT
+    start = _pos_int(inp.get("offset")) or _pos_int(inp.get("StartLine")) or 1
+    limit = _pos_int(inp.get("limit"))
+    if limit is not None:
+        count = limit
+    else:
+        end = _pos_int(inp.get("EndLine"))
+        count = (
+            end - start + 1 if end is not None and end >= start else READ_DEFAULT_LIMIT
+        )
     return start, start + count - 1
 
 
@@ -1709,7 +1744,9 @@ def signal_reread_same_file(tool_uses) -> list[dict]:
     suspicious_paths: set[str] = set()
     for i, name, inp, _result, _err in tool_uses:
         if name == "Read":
-            path = inp.get("file_path", "")
+            path = _tool_file_path(inp)
+            if not path:
+                continue
             lo, hi = _read_range(inp)
             for a, b in fresh[path]:
                 if min(hi, b) - max(lo, a) + 1 > 1:

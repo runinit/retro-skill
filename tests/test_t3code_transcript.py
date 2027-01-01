@@ -562,5 +562,108 @@ class HostGatingTest(unittest.TestCase):
         self.assertIn("A5", override_report["signals_run"])
 
 
+class FileChangeAndReadPathTest(unittest.TestCase):
+    """T3 file_change/fileName and dynamic_tool Read Path/StartLine/EndLine."""
+
+    @staticmethod
+    def _row(ordinal: int, **extra) -> dict:
+        return {
+            "id": f"item-{ordinal}",
+            "threadId": "t-paths",
+            "runId": "r-1",
+            "ordinal": ordinal,
+            "status": "completed",
+            "startedAt": f"2027-01-01T06:00:{ordinal:02d}Z",
+            **extra,
+        }
+
+    def test_file_change_extracts_filename_changes_and_text_deduplicated(self) -> None:
+        rows = [
+            self._row(
+                1,
+                type="file_change",
+                fileName="/repo/a.rs",
+            ),
+            self._row(
+                2,
+                type="file_change",
+                fileName="/repo/b.rs",
+                changes=[
+                    {"operation": "update", "path": "/repo/b.rs"},
+                    {"operation": "update", "fileName": "/repo/c.rs"},
+                ],
+                text="/repo/c.rs\n/repo/d.rs\nnot a path\n",
+            ),
+            self._row(
+                3,
+                type="file_change",
+                text="/repo/legacy.rs\n",
+            ),
+        ]
+        events = adapter.normalize_events(rows)
+        patches = [
+            block["input"]["file_paths"]
+            for ev in events
+            for block in ev.get("message", {}).get("content", [])
+            if isinstance(block, dict)
+            and block.get("type") == "tool_use"
+            and block.get("name") == "Patch"
+        ]
+        self.assertEqual(
+            patches,
+            [
+                ["/repo/a.rs"],
+                ["/repo/b.rs", "/repo/c.rs", "/repo/d.rs"],
+                ["/repo/legacy.rs"],
+            ],
+        )
+
+    def test_distinct_file_changes_do_not_trigger_a2_and_clear_a12(self) -> None:
+        rows = [
+            self._row(
+                1,
+                type="dynamic_tool",
+                toolName="Read",
+                input={
+                    "Path": "/repo/a.rs",
+                    "path": "/repo/a.rs",
+                    "StartLine": 1,
+                    "EndLine": 200,
+                },
+                output="line 1\n",
+            ),
+            self._row(2, type="file_change", fileName="/repo/a.rs"),
+            self._row(3, type="file_change", fileName="/repo/b.rs"),
+            self._row(4, type="file_change", fileName="/repo/c.rs"),
+            self._row(
+                5,
+                type="dynamic_tool",
+                toolName="Read",
+                input={
+                    "Path": "/repo/a.rs",
+                    "path": "/repo/a.rs",
+                    "StartLine": 1,
+                    "EndLine": 200,
+                },
+                output="line 1 updated\n",
+            ),
+        ]
+        lines = adapter.render(rows)
+        events = [json.loads(line) for line in lines]
+        reads = [
+            block["input"]
+            for ev in events
+            for block in ev.get("message", {}).get("content", [])
+            if isinstance(block, dict)
+            and block.get("type") == "tool_use"
+            and block.get("name") == "Read"
+        ]
+        self.assertEqual(reads[0]["file_path"], "/repo/a.rs")
+        self.assertEqual(reads[0]["offset"], 1)
+        self.assertEqual(reads[0]["limit"], 200)
+        report = detect(lines, "--host", "t3", "--signals", "A2,A12")
+        self.assertEqual(report["findings"], [])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -2055,3 +2055,91 @@ class TestInferredHostGating(unittest.TestCase):
         self.assertEqual(report["host"], "t3")
         self.assertIn("A11", report["signals_skipped"])
         self.assertNotIn("A11", [f["signal"] for f in report["findings"]])
+
+
+class TestReadAndContentInspectionSignals(unittest.TestCase):
+    def test_a1_skips_text_fallback_for_read_glob_grep_but_trusts_is_error(self):
+        samples = (
+            "  510: const obj = {\n      error: error.code,\n",
+            "fatal: not a real failure just source text\n",
+            "Traceback (most recent call last):\n  example doc\n",
+        )
+        for tool in ("Read", "Glob", "Grep"):
+            for sample in samples:
+                with self.subTest(tool=tool, sample=sample[:20]):
+                    uses = [(1, tool, {"file_path": "/repo/a.ts"}, sample, False)]
+                    self.assertEqual(detect.signal_tool_errors(uses), [])
+            with self.subTest(tool=tool, is_error=True):
+                uses = [(2, tool, {"file_path": "/repo/missing.ts"}, "missing", True)]
+                findings = detect.signal_tool_errors(uses)
+                self.assertEqual(len(findings), 1)
+                self.assertEqual(findings[0]["tool"], tool)
+        # Non-inspection tools still use the A1_ERROR_MARKER fallback.
+        bash_uses = [(3, "Bash", {"command": "x"}, "error: boom\n", False)]
+        self.assertEqual(len(detect.signal_tool_errors(bash_uses)), 1)
+
+    def test_a12_skips_empty_paths_and_normalizes_path_and_line_ranges(self):
+        empty_reads = [
+            (1, "Read", {}, "a", False),
+            (2, "Read", {"file_path": ""}, "b", False),
+            (3, "Read", {"Path": ""}, "c", False),
+        ]
+        self.assertEqual(detect.signal_reread_same_file(empty_reads), [])
+
+        paged_reads = [
+            (
+                1,
+                "Read",
+                {"Path": "/repo/a.rs", "StartLine": 1, "EndLine": 200},
+                "",
+                False,
+            ),
+            (
+                2,
+                "Read",
+                {"path": "/repo/a.rs", "StartLine": 201, "EndLine": 400},
+                "",
+                False,
+            ),
+        ]
+        self.assertEqual(detect.signal_reread_same_file(paged_reads), [])
+
+        edited_between = [
+            (
+                1,
+                "Read",
+                {"Path": "/repo/a.rs", "StartLine": 1, "EndLine": 200},
+                "",
+                False,
+            ),
+            (2, "Patch", {"file_paths": ["/repo/a.rs"]}, "", False),
+            (
+                3,
+                "Read",
+                {"Path": "/repo/a.rs", "StartLine": 1, "EndLine": 200},
+                "",
+                False,
+            ),
+        ]
+        self.assertEqual(detect.signal_reread_same_file(edited_between), [])
+
+        overlapping = [
+            (
+                1,
+                "Read",
+                {"Path": "/repo/a.rs", "StartLine": 1, "EndLine": 200},
+                "",
+                False,
+            ),
+            (
+                2,
+                "Read",
+                {"Path": "/repo/a.rs", "StartLine": 50, "EndLine": 150},
+                "",
+                False,
+            ),
+        ]
+        findings = detect.signal_reread_same_file(overlapping)
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(findings[0]["path"], "/repo/a.rs")
+        self.assertEqual(findings[0]["turns"], [1, 2])

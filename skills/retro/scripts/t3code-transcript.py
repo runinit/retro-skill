@@ -294,11 +294,44 @@ def _call_id(item: dict[str, Any]) -> str:
     return str(item.get("id") or "")
 
 
+def _pos_int(value: Any) -> int | None:
+    if type(value) is int and value > 0:
+        return value
+    if isinstance(value, str):
+        stripped = value.strip()
+        if stripped.isdigit():
+            parsed = int(stripped)
+            return parsed if parsed > 0 else None
+    return None
+
+
 def _tool_input(item: dict[str, Any], name: str) -> dict[str, Any]:
     raw = item.get("input")
     if name == "Bash":
         return {"command": _command(raw)}
     if isinstance(raw, dict):
+        if name in ("Read", "Edit", "Write"):
+            normalized = dict(raw)
+            if not (
+                isinstance(normalized.get("file_path"), str) and normalized["file_path"]
+            ):
+                for key in ("path", "Path"):
+                    val = normalized.get(key)
+                    if isinstance(val, str) and val:
+                        normalized["file_path"] = val
+                        break
+            if name == "Read" and _pos_int(normalized.get("offset")) is None:
+                start = _pos_int(normalized.get("StartLine"))
+                if start is not None:
+                    normalized["offset"] = start
+                    end = _pos_int(normalized.get("EndLine"))
+                    if (
+                        _pos_int(normalized.get("limit")) is None
+                        and end is not None
+                        and end >= start
+                    ):
+                        normalized["limit"] = end - start + 1
+            return normalized
         return raw
     if isinstance(raw, str) and raw:
         return {"input": raw}
@@ -311,6 +344,26 @@ def _file_paths(text: str) -> list[str]:
         for line in text.splitlines()
         if line.strip().startswith("/") and " " not in line.strip()
     ]
+
+
+def _file_change_paths(item: dict[str, Any]) -> list[str]:
+    paths: dict[str, None] = {}
+    changes = item.get("changes")
+    if isinstance(changes, list):
+        for entry in changes:
+            if not isinstance(entry, dict):
+                continue
+            for key in ("path", "fileName"):
+                val = entry.get(key)
+                if isinstance(val, str) and val.strip():
+                    paths[val.strip()] = None
+                    break
+    file_name = item.get("fileName")
+    if isinstance(file_name, str) and file_name.strip():
+        paths[file_name.strip()] = None
+    for path in _file_paths(_text_of(item.get("text"))):
+        paths[path] = None
+    return list(paths)
 
 
 def _tool_use(item: dict[str, Any]) -> dict[str, Any] | None:
@@ -334,7 +387,7 @@ def _tool_use(item: dict[str, Any]) -> dict[str, Any] | None:
     ):
         tool_input["query"] = item["query"]
     if kind == "file_change":
-        tool_input = {"file_paths": _file_paths(_text_of(item.get("text")))}
+        tool_input = {"file_paths": _file_change_paths(item)}
     return {
         "type": "tool_use",
         "id": _call_id(item),
