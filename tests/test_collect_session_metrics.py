@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import UTC, datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -297,6 +298,82 @@ class MetricsTest(unittest.TestCase):
             [r["provenance"]["runtime"] for r in combined["reports"]],
             ["t3code", "codex"],
         )
+
+    def test_build_summary_schema_and_validation(self):
+        usage = self.metrics._unknown("none")
+        empty = self.metrics.build_summary([], usage, runtime=None, records_read=0)
+        self.assertEqual(
+            empty,
+            {
+                "schema_version": 1,
+                "timing": {
+                    "observed_start": None,
+                    "observed_end": None,
+                    "observed_span_seconds": None,
+                    "active_seconds": None,
+                    "human_wait_seconds": None,
+                    "time_to_accepted_result_seconds": None,
+                },
+                "usage": usage,
+                "cost": None,
+                "quality": None,
+                "provenance": {
+                    "runtime": None,
+                    "runtime_version": None,
+                    "session_id": None,
+                    "execution": {
+                        "reported_models": [],
+                        "exact_model_version": None,
+                    },
+                    "retro_reviewer": None,
+                    "eval_executor": None,
+                    "eval_judge": None,
+                    "loaded_skills": None,
+                    "tool_environment": None,
+                    "eval_version": None,
+                },
+                "coverage": {
+                    "records_read": 0,
+                    "complete_session": None,
+                    "stages": {
+                        "task": None,
+                        "retro": None,
+                        "implementation": None,
+                        "verification": None,
+                        "delegation": None,
+                        "maintenance": None,
+                        "human_rework": None,
+                    },
+                },
+            },
+        )
+        self.assertEqual(self.metrics._embedded_summary(empty), empty)
+
+        t1 = datetime(2026, 12, 11, 10, 0, 0, tzinfo=UTC)
+        t2 = datetime(2026, 12, 11, 10, 1, 15, tzinfo=UTC)
+        populated = self.metrics.build_summary(
+            [t2, t1],
+            usage,
+            runtime="t3code",
+            records_read=4,
+            session_id="sess-1",
+            runtime_version="1.2.3",
+            reported_models=(m for m in ("model-b", "model-a")),
+            tool_environment="codex,pi",
+        )
+        self.assertEqual(populated["timing"]["observed_start"], t1.isoformat())
+        self.assertEqual(populated["timing"]["observed_end"], t2.isoformat())
+        self.assertEqual(populated["timing"]["observed_span_seconds"], 75.0)
+        self.assertEqual(populated["provenance"]["runtime"], "t3code")
+        self.assertEqual(populated["provenance"]["runtime_version"], "1.2.3")
+        self.assertEqual(populated["provenance"]["session_id"], "sess-1")
+        self.assertEqual(
+            populated["provenance"]["execution"]["reported_models"],
+            ["model-a", "model-b"],
+        )
+        self.assertEqual(populated["provenance"]["tool_environment"], "codex,pi")
+        self.assertEqual(populated["coverage"]["records_read"], 4)
+        self.assertEqual(self.metrics._embedded_summary(populated), populated)
 
 
 if __name__ == "__main__":

@@ -23,6 +23,7 @@ import hashlib
 import json
 import math
 import sys
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -204,6 +205,65 @@ def _embedded_summary(value: Any) -> dict[str, Any]:
     return copy.deepcopy(value)
 
 
+def build_summary(
+    stamps: list[datetime],
+    usage: dict[str, Any],
+    *,
+    runtime: str | None,
+    records_read: int,
+    session_id: str | None = None,
+    runtime_version: str | None = None,
+    reported_models: Iterable[str] = (),
+    tool_environment: str | None = None,
+) -> dict[str, Any]:
+    """Build the canonical schema-v1 metrics summary from normalized fields."""
+    start, end = (min(stamps), max(stamps)) if stamps else (None, None)
+    return {
+        "schema_version": 1,
+        "timing": {
+            "observed_start": start.isoformat() if start else None,
+            "observed_end": end.isoformat() if end else None,
+            "observed_span_seconds": (
+                (end - start).total_seconds() if start and end else None
+            ),
+            "active_seconds": None,
+            "human_wait_seconds": None,
+            "time_to_accepted_result_seconds": None,
+        },
+        "usage": usage,
+        "cost": None,
+        "quality": None,
+        "provenance": {
+            "runtime": runtime,
+            "runtime_version": runtime_version,
+            "session_id": session_id,
+            "execution": {
+                "reported_models": sorted(reported_models),
+                "exact_model_version": None,
+            },
+            "retro_reviewer": None,
+            "eval_executor": None,
+            "eval_judge": None,
+            "loaded_skills": None,
+            "tool_environment": tool_environment,
+            "eval_version": None,
+        },
+        "coverage": {
+            "records_read": records_read,
+            "complete_session": None,
+            "stages": {
+                "task": None,
+                "retro": None,
+                "implementation": None,
+                "verification": None,
+                "delegation": None,
+                "maintenance": None,
+                "human_rework": None,
+            },
+        },
+    }
+
+
 def collect(
     rows: list[dict[str, Any]], source_path: Path | None = None
 ) -> dict[str, Any]:
@@ -224,7 +284,6 @@ def collect(
     stamps = [
         stamp for row in rows if (stamp := _time(row.get("timestamp"))) is not None
     ]
-    start, end = (min(stamps), max(stamps)) if stamps else (None, None)
     models, runtime, version, session_id = set(), None, None, None
     for row in rows:
         payload = row.get("payload", {})
@@ -246,50 +305,15 @@ def collect(
             and isinstance(message.get("model"), str)
         ):
             models.add(message["model"])
-    return {
-        "schema_version": 1,
-        "timing": {
-            "observed_start": start.isoformat() if start else None,
-            "observed_end": end.isoformat() if end else None,
-            "observed_span_seconds": (
-                (end - start).total_seconds() if start and end else None
-            ),
-            "active_seconds": None,
-            "human_wait_seconds": None,
-            "time_to_accepted_result_seconds": None,
-        },
-        "usage": _usage(rows),
-        "cost": None,
-        "quality": None,
-        "provenance": {
-            "runtime": runtime,
-            "runtime_version": version,
-            "session_id": session_id,
-            "execution": {
-                "reported_models": sorted(models),
-                "exact_model_version": None,
-            },
-            "retro_reviewer": None,
-            "eval_executor": None,
-            "eval_judge": None,
-            "loaded_skills": None,
-            "tool_environment": None,
-            "eval_version": None,
-        },
-        "coverage": {
-            "records_read": len(rows),
-            "complete_session": None,
-            "stages": {
-                "task": None,
-                "retro": None,
-                "implementation": None,
-                "verification": None,
-                "delegation": None,
-                "maintenance": None,
-                "human_rework": None,
-            },
-        },
-    }
+    return build_summary(
+        stamps,
+        _usage(rows),
+        runtime=runtime,
+        records_read=len(rows),
+        session_id=session_id,
+        runtime_version=version,
+        reported_models=models,
+    )
 
 
 def combine(reports: list[dict[str, Any]], subagent_usage: str) -> dict[str, Any]:

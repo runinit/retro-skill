@@ -270,7 +270,6 @@ def _collect_metrics(
         if isinstance(row, dict)
         and (stamp := metrics._time(row.get("created_at"))) is not None
     ]
-    start, end = (min(stamps), max(stamps)) if stamps else (None, None)
     models: set[str] = set()
     by_step: dict[int, dict[str, Any]] = {}
     for row in rows:
@@ -318,50 +317,14 @@ def _collect_metrics(
     else:
         usage = metrics._unknown("no PLANNER_RESPONSE records")
 
-    return {
-        "schema_version": 1,
-        "timing": {
-            "observed_start": start.isoformat() if start else None,
-            "observed_end": end.isoformat() if end else None,
-            "observed_span_seconds": (
-                (end - start).total_seconds() if start and end else None
-            ),
-            "active_seconds": None,
-            "human_wait_seconds": None,
-            "time_to_accepted_result_seconds": None,
-        },
-        "usage": usage,
-        "cost": None,
-        "quality": None,
-        "provenance": {
-            "runtime": "antigravity",
-            "runtime_version": None,
-            "session_id": _session_id_from_path(source_path),
-            "execution": {
-                "reported_models": sorted(models),
-                "exact_model_version": None,
-            },
-            "retro_reviewer": None,
-            "eval_executor": None,
-            "eval_judge": None,
-            "loaded_skills": None,
-            "tool_environment": None,
-            "eval_version": None,
-        },
-        "coverage": {
-            "records_read": len(rows),
-            "complete_session": None,
-            "stages": {
-                "task": None,
-                "retro": None,
-                "implementation": None,
-                "verification": None,
-                "delegation": None,
-                "maintenance": None,
-                "human_rework": None,
-            },
-        },
-    }
+    return metrics.build_summary(
+        stamps,
+        usage,
+        runtime="antigravity",
+        records_read=len(rows),
+        session_id=_session_id_from_path(source_path),
+        reported_models=models,
+    )
 
 
 def normalize_events(

@@ -443,7 +443,6 @@ def _collect_metrics(rows: list[dict[str, Any]]) -> dict[str, Any]:
         if isinstance(row, dict)
         and (stamp := metrics._time(_timestamp(row))) is not None
     ]
-    start, end = (min(stamps), max(stamps)) if stamps else (None, None)
     thread_ids = {
         row["threadId"]
         for row in rows
@@ -456,50 +455,14 @@ def _collect_metrics(rows: list[dict[str, Any]]) -> dict[str, Any]:
         and isinstance(row.get("nativeItemRef"), dict)
         and isinstance(row["nativeItemRef"].get("driver"), str)
     }
-    return {
-        "schema_version": 1,
-        "timing": {
-            "observed_start": start.isoformat() if start else None,
-            "observed_end": end.isoformat() if end else None,
-            "observed_span_seconds": (
-                (end - start).total_seconds() if start and end else None
-            ),
-            "active_seconds": None,
-            "human_wait_seconds": None,
-            "time_to_accepted_result_seconds": None,
-        },
-        "usage": metrics._unknown("T3 activity items carry no token usage"),
-        "cost": None,
-        "quality": None,
-        "provenance": {
-            "runtime": "t3code",
-            "runtime_version": None,
-            "session_id": next(iter(thread_ids)) if len(thread_ids) == 1 else None,
-            "execution": {
-                "reported_models": [],
-                "exact_model_version": None,
-            },
-            "retro_reviewer": None,
-            "eval_executor": None,
-            "eval_judge": None,
-            "loaded_skills": None,
-            "tool_environment": ",".join(sorted(providers)) or None,
-            "eval_version": None,
-        },
-        "coverage": {
-            "records_read": len(rows),
-            "complete_session": None,
-            "stages": {
-                "task": None,
-                "retro": None,
-                "implementation": None,
-                "verification": None,
-                "delegation": None,
-                "maintenance": None,
-                "human_rework": None,
-            },
-        },
-    }
+    return metrics.build_summary(
+        stamps,
+        metrics._unknown("T3 activity items carry no token usage"),
+        runtime="t3code",
+        records_read=len(rows),
+        session_id=next(iter(thread_ids)) if len(thread_ids) == 1 else None,
+        tool_environment=",".join(sorted(providers)) or None,
+    )
 
 
 def normalize_events(

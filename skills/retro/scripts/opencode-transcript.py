@@ -274,52 +274,14 @@ def render(conn: sqlite3.Connection, session_id: str) -> list[str]:
             for event in parsed
             if (stamp := metrics._time(event.get("timestamp"))) is not None
         ]
-        start, end = (min(stamps), max(stamps)) if stamps else (None, None)
         first = parsed[0]
-        first["retro_metrics"] = {
-            "schema_version": 1,
-            "timing": {
-                "observed_start": start.isoformat() if start else None,
-                "observed_end": end.isoformat() if end else None,
-                "observed_span_seconds": (
-                    (end - start).total_seconds() if start and end else None
-                ),
-                "active_seconds": None,
-                "human_wait_seconds": None,
-                "time_to_accepted_result_seconds": None,
-            },
-            "usage": metrics._unknown("opencode adapter does not extract usage"),
-            "cost": None,
-            "quality": None,
-            "provenance": {
-                "runtime": "opencode",
-                "runtime_version": None,
-                "session_id": session_id,
-                "execution": {
-                    "reported_models": [],
-                    "exact_model_version": None,
-                },
-                "retro_reviewer": None,
-                "eval_executor": None,
-                "eval_judge": None,
-                "loaded_skills": None,
-                "tool_environment": None,
-                "eval_version": None,
-            },
-            "coverage": {
-                "records_read": len(lines),
-                "complete_session": None,
-                "stages": {
-                    "task": None,
-                    "retro": None,
-                    "implementation": None,
-                    "verification": None,
-                    "delegation": None,
-                    "maintenance": None,
-                    "human_rework": None,
-                },
-            },
-        }
+        first["retro_metrics"] = metrics.build_summary(
+            stamps,
+            metrics._unknown("opencode adapter does not extract usage"),
+            runtime="opencode",
+            records_read=len(lines),
+            session_id=session_id,
+        )
         lines[0] = json.dumps(first, ensure_ascii=False)
     return lines
 
