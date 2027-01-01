@@ -16,17 +16,28 @@ known_marketplaces.json) and each one's locally-cloned catalogue
 entries are actually installed (~/.claude/plugins/installed_plugins.json, with
 the plugin cache as fallback).
 
-On Codex, reads `codex plugin list --json` plus standalone skills in
-`<codex-home>/skills` and `~/.agents/skills`. Uses the CLI's recorded enabled
-plugin version; a CLI that cannot be read is reported as standalone-only, and a
-CLI answer with a warning on stderr as partial-cli, not a complete catalogue.
+On Codex, reads `codex plugin list --json` (with a bounded timeout) plus
+standalone skills in `<codex-home>/skills`, `~/.agents/skills`, and
+repo-local `.agents/skills` under `--project` (or the current working
+directory). Uses the CLI's recorded enabled plugin version; a CLI that cannot
+be read is reported as standalone-only, and a CLI answer with a warning on
+stderr as partial-cli, not a complete catalogue.
+
+On Antigravity, reads local skills from `~/.gemini/config/skills`,
+`~/.gemini/config/plugins/*/skills`, `~/.agents/skills`, optional
+`$ANTIGRAVITY_APP_DATA_DIR/builtin/skills`, optional `$GEMINI_HOME`
+(`antigravity-acp/builtin/skills`, `config/skills`, `config/plugins/*/skills`),
+and repo-local `.agents/skills` and `.claude/skills` under `--project` (or the
+current working directory).
 
 On T3 Code, keeps no catalogue of its own: reads the union of the skill roots
 of the agents it runs (`~/.agents/skills`, `~/.codex/skills`, `~/.claude/skills`,
 `~/.config/opencode/skills`, `~/.gemini/config/skills`,
-`~/.gemini/config/plugins/*/skills`, `~/.config/muse/skills`), plus repo-local
-`.agents/skills` and `.claude/skills` under the current working directory.
-`T3CODE_THREAD_ID` selects it under `--host auto`.
+`~/.gemini/config/plugins/*/skills`, `~/.config/muse/skills`, and optional
+`$ANTIGRAVITY_APP_DATA_DIR` / `$GEMINI_HOME` roots), plus repo-local
+`.agents/skills` and `.claude/skills` under `--project` (or the current working
+directory). Under `--host auto`, `T3CODE_THREAD_ID` takes precedence over
+Codex and Antigravity markers so agents launched inside T3 resolve to `t3`.
 
 Two descriptions exist for a skill, written for two readers. The catalogue
 `description` is a listing summary for a human browsing plugins. The
@@ -45,19 +56,20 @@ Code, so no network or `gh` auth is required. Generic by design: it reads
 whatever marketplaces are configured, never a hardcoded org.
 
 Usage:
-    uv run find-org-skills.py [--host auto|claude|codex|t3] \
-        [--claude-home PATH | --codex-home PATH] [--output-format json|text]
+    uv run find-org-skills.py [--host auto|claude|codex|antigravity|t3] \
+        [--claude-home PATH | --codex-home PATH] [--project PATH] \
+        [--output-format json|text]
 """
 
 from __future__ import annotations
 
 import argparse
-from collections.abc import Mapping
 import json
 import os
 import re
 import subprocess
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -68,6 +80,9 @@ try:
 except ImportError:  # pragma: no cover - only when loaded outside its directory
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from host_registry import detect_host
+
+
+CODEX_CLI_TIMEOUT_SECONDS = 5
 
 
 def _load_json(path: Path) -> Any | None:
@@ -438,18 +453,63 @@ def collect_codex(
     plugins: dict[str, Any],
     user_home: Path,
     coverage: str = "native-cli-and-local-skills",
+    project_root: Path | None = None,
 ) -> list[dict[str, Any]]:
     """Native CLI catalogue plus standalone skills; never guess cache versions."""
+    roots: list[tuple[Path, tuple[str, ...]]] = [
+        (codex_home / "skills", ("*/SKILL.md", ".system/*/SKILL.md")),
+        (user_home / ".agents" / "skills", ("*/SKILL.md",)),
+    ]
+    if project_root is not None:
+        roots.append((project_root / ".agents" / "skills", ("*/SKILL.md",)))
     return _collect_codex(
         codex_home,
         plugins,
         user_home,
         coverage,
         "codex",
-        (
-            (codex_home / "skills", ("*/SKILL.md", ".system/*/SKILL.md")),
-            (user_home / ".agents" / "skills", ("*/SKILL.md",)),
-        ),
+        tuple(roots),
+    )
+
+
+def collect_antigravity(
+    user_home: Path,
+    project_root: Path | None = None,
+    environ: Mapping[str, str] | None = None,
+) -> list[dict[str, Any]]:
+    """Every local skill visible to Antigravity, deduplicated by real path."""
+    env = {} if environ is None else environ
+    roots: list[tuple[Path, tuple[str, ...]]] = [
+        (user_home / ".gemini" / "config" / "skills", ("*/SKILL.md",)),
+        (user_home / ".gemini" / "config" / "plugins", ("*/skills/*/SKILL.md",)),
+        (user_home / ".agents" / "skills", ("*/SKILL.md",)),
+    ]
+    if env.get("ANTIGRAVITY_APP_DATA_DIR"):
+        roots.append(
+            (
+                Path(env["ANTIGRAVITY_APP_DATA_DIR"]) / "builtin" / "skills",
+                ("*/SKILL.md",),
+            )
+        )
+    if env.get("GEMINI_HOME"):
+        gemini_home = Path(env["GEMINI_HOME"])
+        roots.append(
+            (
+                gemini_home / "antigravity-acp" / "builtin" / "skills",
+                ("*/SKILL.md",),
+            )
+        )
+        roots.append((gemini_home / "config" / "skills", ("*/SKILL.md",)))
+        roots.append((gemini_home / "config" / "plugins", ("*/skills/*/SKILL.md",)))
+    if project_root is not None:
+        roots.extend(
+            (
+                (project_root / ".agents" / "skills", ("*/SKILL.md",)),
+                (project_root / ".claude" / "skills", ("*/SKILL.md",)),
+            )
+        )
+    return _collect_codex(
+        user_home / ".codex", {}, user_home, "local-skills", "antigravity", tuple(roots)
     )
 
 
@@ -497,9 +557,8 @@ def collect_t3(
                 ("*/SKILL.md",),
             )
         )
-        roots.append(
-            (gemini_home / "config" / "plugins", ("*/skills/*/SKILL.md",))
-        )
+        roots.append((gemini_home / "config" / "skills", ("*/SKILL.md",)))
+        roots.append((gemini_home / "config" / "plugins", ("*/skills/*/SKILL.md",)))
     if project_root is not None:
         roots.extend(
             (
@@ -619,14 +678,17 @@ def _collect_codex(
     return sorted(out, key=lambda s: (not s["installed"], s["marketplace"], s["name"]))
 
 
-def codex_catalogue(codex_home: Path, user_home: Path) -> list[dict[str, Any]]:
+def codex_catalogue(
+    codex_home: Path, user_home: Path, project_root: Path | None = None
+) -> list[dict[str, Any]]:
     try:
         result = subprocess.run(
             ["codex", "plugin", "list", "--json"],
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             check=True,
-            timeout=30,
+            timeout=CODEX_CLI_TIMEOUT_SECONDS,
             env={**os.environ, "CODEX_HOME": str(codex_home)},
         )
         plugins = json.loads(result.stdout)
@@ -648,24 +710,31 @@ def codex_catalogue(codex_home: Path, user_home: Path) -> list[dict[str, Any]]:
             + (f" CLI said: {detail}" if detail else ""),
             file=sys.stderr,
         )
-        return collect_codex(codex_home, {}, user_home, "standalone-only")
+        return collect_codex(
+            codex_home, {}, user_home, "standalone-only", project_root=project_root
+        )
     # The CLI exits 0 with an empty remote list when a marketplace cannot be
     # read (a 401, for example) and says so only on stderr; that answer is
     # partial, so it is forwarded and labelled as such.
     warning = (result.stderr or "").strip()
     if warning:
         print(f"Codex plugin catalogue incomplete: {warning}", file=sys.stderr)
-        return collect_codex(codex_home, plugins, user_home, "partial-cli")
-    return collect_codex(codex_home, plugins, user_home)
+        return collect_codex(
+            codex_home, plugins, user_home, "partial-cli", project_root=project_root
+        )
+    return collect_codex(codex_home, plugins, user_home, project_root=project_root)
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--host", choices=("auto", "claude", "codex", "t3"), default="auto"
+        "--host",
+        choices=("auto", "claude", "codex", "antigravity", "t3"),
+        default="auto",
     )
     parser.add_argument("--claude-home", type=Path)
     parser.add_argument("--codex-home", type=Path)
+    parser.add_argument("--project", type=Path, default=None)
     parser.add_argument("--output-format", choices=["json", "text"], default="json")
     args = parser.parse_args()
 
@@ -673,17 +742,21 @@ def main() -> int:
     if host == "auto":
         # The markers and their precedence live in host_registry.py.
         host = detect_host(
-            dict(os.environ),
+            os.environ,
             claude_home_given=args.claude_home is not None,
             codex_home_given=args.codex_home is not None,
         )
-    if host == "t3":
-        skills = collect_t3(Path.home(), Path.cwd(), environ=os.environ)
+    project_root = args.project or Path.cwd()
+    if host == "antigravity":
+        skills = collect_antigravity(Path.home(), project_root, environ=os.environ)
+    elif host == "t3":
+        skills = collect_t3(Path.home(), project_root, environ=os.environ)
     elif host == "codex":
         skills = codex_catalogue(
             args.codex_home
             or Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex"))),
             Path.home(),
+            project_root=project_root,
         )
     else:
         skills = collect(args.claude_home or Path.home() / ".claude")

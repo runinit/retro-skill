@@ -43,6 +43,18 @@ class CodexDiscoveryTest(unittest.TestCase):
         self.assertEqual({r["name"] for r in rows}, {"local", "global"})
         self.assertTrue(all(r["installed"] and r["path"] for r in rows))
 
+    def test_collect_codex_includes_project_agents_skills(self):
+        project = self.home.parent / "repo"
+        self.skill(
+            project / ".agents/skills/repo-local/SKILL.md",
+            "repo-local",
+            "Repo workflow",
+        )
+        rows = discovery.collect_codex(
+            self.home, {}, self.home.parent, project_root=project
+        )
+        self.assertEqual([r["name"] for r in rows], ["repo-local"])
+
     def test_t3_union_includes_codex_skills_and_system_skills(self):
         self.skill(self.home / "skills/local/SKILL.md", "local", "Codex only")
         self.skill(self.home / "skills/.system/builtin/SKILL.md", "builtin", "System")
@@ -186,13 +198,34 @@ class CodexDiscoveryTest(unittest.TestCase):
         self.assertTrue(stderr.write.called)
 
     def test_cli_uses_native_read_only_inventory(self):
+        project = self.home.parent / "repo"
+        self.skill(project / ".agents/skills/proj/SKILL.md", "proj", "Project")
         result = subprocess.CompletedProcess(
             [], 0, json.dumps({"installed": [], "available": []})
         )
         with patch.object(discovery.subprocess, "run", return_value=result) as run:
-            discovery.codex_catalogue(self.home, self.home.parent)
+            rows = discovery.codex_catalogue(
+                self.home, self.home.parent, project_root=project
+            )
         self.assertEqual(run.call_args.args[0], ["codex", "plugin", "list", "--json"])
         self.assertEqual(run.call_args.kwargs["env"]["CODEX_HOME"], str(self.home))
+        self.assertIs(run.call_args.kwargs["stdin"], subprocess.DEVNULL)
+        self.assertLessEqual(run.call_args.kwargs["timeout"], 10)
+        self.assertEqual([r["name"] for r in rows], ["proj"])
+
+    def test_cli_fallback_forwards_project_root(self):
+        project = self.home.parent / "repo"
+        self.skill(project / ".agents/skills/proj/SKILL.md", "proj", "Project")
+        with (
+            patch.object(discovery.subprocess, "run", side_effect=FileNotFoundError),
+            patch("sys.stderr"),
+        ):
+            rows = discovery.codex_catalogue(
+                self.home, self.home.parent, project_root=project
+            )
+        self.assertEqual(
+            [(r["name"], r["coverage"]) for r in rows], [("proj", "standalone-only")]
+        )
 
     def test_malformed_cli_payload_falls_back_without_claiming_full_coverage(self):
         self.skill(self.home / "skills/local/SKILL.md", "local", "Local")
@@ -457,6 +490,43 @@ class CodexDiscoveryTest(unittest.TestCase):
             {"CODEX_HOME": str(self.home), "CODEX_THREAD_ID": "thread"}
         )
         self.assertEqual([r["name"] for r in rows], ["local"])
+
+    def test_codex_in_t3_uses_t3_union_without_calling_codex_cli(self):
+        user_home = self.home.parent
+        self.skill(self.home / "skills/local/SKILL.md", "local", "Codex skill")
+        self.skill(
+            user_home / ".config/muse/skills/muse-only/SKILL.md",
+            "muse-only",
+            "Muse skill",
+        )
+        bin_dir = user_home / "no-bin"
+        bin_dir.mkdir()
+        marker = user_home / "codex-called"
+        fake_codex = bin_dir / "codex"
+        fake_codex.write_text(
+            f"#!/bin/sh\necho called > {marker}\nexit 1\n", encoding="utf-8"
+        )
+        fake_codex.chmod(0o755)
+        self.run_script(
+            {
+                "PATH": str(bin_dir),
+                "CODEX_HOME": str(self.home),
+                "CODEX_THREAD_ID": "codex-thread",
+            }
+        )
+        self.assertTrue(marker.exists())
+        marker.unlink()
+        rows = self.run_script(
+            {
+                "PATH": str(bin_dir),
+                "CODEX_HOME": str(self.home),
+                "CODEX_THREAD_ID": "codex-thread",
+                "T3CODE_THREAD_ID": "t3-thread",
+            }
+        )
+        self.assertFalse(marker.exists())
+        self.assertEqual({r["name"] for r in rows}, {"local", "muse-only"})
+        self.assertTrue(all(r["marketplace"] == "t3" for r in rows))
 
 
 if __name__ == "__main__":

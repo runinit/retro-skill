@@ -2,15 +2,16 @@
 # SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: Lufox Digital GmbH
 #
-# find-installed-skills.sh — discover installed Claude Code skills
+# find-installed-skills.sh — discover installed skills across supported hosts
 #
-# Scans known skill locations and emits a JSON array of
-# {name, path, description, repo_url} objects. Used by retro-skill for
-# Schicht-B classification when destination is skill-update or new-skill.
+# Scans known skill locations for Claude Code, Codex, Antigravity, or T3 Code
+# and emits a JSON array of {name, path, description, repo_url} objects. Used
+# by retro-skill for Schicht-B classification when destination is skill-update
+# or new-skill.
 #
 # Usage:
 #     bash find-installed-skills.sh
-#     bash find-installed-skills.sh --project /path/to/project
+#     bash find-installed-skills.sh [--host auto|claude|codex|antigravity|t3] [--project /path/to/project]
 
 set -euo pipefail
 
@@ -28,16 +29,28 @@ for tool in jq uv; do
 done
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
+HOST="auto"
 PROJECT_DIR=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
+    --host)
+      if [ "$#" -lt 2 ] || [ -z "${2:-}" ]; then
+        echo "find-installed-skills.sh: --host requires auto|claude|codex|antigravity|t3" >&2
+        exit 2
+      fi
+      HOST="$2"
+      shift 2
+      ;;
     --project)
-      PROJECT_DIR="${2:-}"
-      [ -n "$PROJECT_DIR" ] || { echo "find-installed-skills.sh: --project requires a path" >&2; exit 2; }
+      if [ "$#" -lt 2 ] || [ -z "${2:-}" ]; then
+        echo "find-installed-skills.sh: --project requires a path" >&2
+        exit 2
+      fi
+      PROJECT_DIR="$2"
       shift 2
       ;;
     --help|-h)
-      echo "Usage: $0 [--project <path>] [<path>]"
+      echo "Usage: $0 [--host auto|claude|codex|antigravity|t3] [--project <path>] [<path>]"
       exit 0
       ;;
     *)
@@ -47,24 +60,118 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
+case "$HOST" in
+  auto|claude|codex|antigravity|t3) ;;
+  *)
+    echo "find-installed-skills.sh: invalid --host value: $HOST" >&2
+    exit 2
+    ;;
+esac
+
 if [ -n "$PROJECT_DIR" ] && [ ! -d "$PROJECT_DIR" ]; then
   echo "find-installed-skills.sh: project path does not exist: $PROJECT_DIR" >&2
   PROJECT_DIR=""
 fi
 
-CLAUDE_HOME="${CLAUDE_HOME:-$HOME/.claude}"
+if [ "$HOST" = "auto" ]; then
+  # Resolve via host_registry.py so env markers and precedence live in one place.
+  # shellcheck disable=SC2016  # $-free Python source, single quotes intended
+  HOST=$(uv run --no-project --python '>=3.11' python -c '
+import importlib.util, os, sys
+spec = importlib.util.spec_from_file_location("host_registry", sys.argv[1])
+hr = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(hr)
+print(hr.detect_host(os.environ, claude_home_given=bool(os.environ.get("CLAUDE_HOME"))))
+' "$SCRIPT_DIR/host_registry.py")
+fi
 
 SEARCH_PATHS=()
-[ -n "$PROJECT_DIR" ] && [ -d "$PROJECT_DIR/.claude/skills" ] && SEARCH_PATHS+=("$PROJECT_DIR/.claude/skills")
-[ -d "$CLAUDE_HOME/skills" ] && SEARCH_PATHS+=("$CLAUDE_HOME/skills")
-# Plugin cache layout: <marketplace>/<plugin>/<version>/skills/
-for d in "$CLAUDE_HOME"/plugins/cache/*/*/*/skills; do
-  [ -d "$d" ] && SEARCH_PATHS+=("$d")
-done
-# Older / alternative cache layout: <marketplace>/<plugin>/skills/
-for d in "$CLAUDE_HOME"/plugins/cache/*/*/skills; do
-  [ -d "$d" ] && SEARCH_PATHS+=("$d")
-done
+add_dir() {
+  if [ -d "$1" ]; then
+    SEARCH_PATHS+=("$1")
+  fi
+}
+
+case "$HOST" in
+  claude)
+    CLAUDE_HOME="${CLAUDE_HOME:-$HOME/.claude}"
+    if [ -n "$PROJECT_DIR" ]; then
+      add_dir "$PROJECT_DIR/.claude/skills"
+    fi
+    add_dir "$CLAUDE_HOME/skills"
+    # Plugin cache layout: <marketplace>/<plugin>/<version>/skills/
+    for d in "$CLAUDE_HOME"/plugins/cache/*/*/*/skills; do
+      if [ -d "$d" ]; then SEARCH_PATHS+=("$d"); fi
+    done
+    # Older / alternative cache layout: <marketplace>/<plugin>/skills/
+    for d in "$CLAUDE_HOME"/plugins/cache/*/*/skills; do
+      if [ -d "$d" ]; then SEARCH_PATHS+=("$d"); fi
+    done
+    ;;
+  codex)
+    CODEX_HOME="${CODEX_HOME:-$HOME/.codex}"
+    if [ -n "$PROJECT_DIR" ]; then
+      add_dir "$PROJECT_DIR/.agents/skills"
+    fi
+    add_dir "$CODEX_HOME/skills"
+    add_dir "$CODEX_HOME/skills/.system"
+    add_dir "$HOME/.agents/skills"
+    ;;
+  antigravity)
+    if [ -n "$PROJECT_DIR" ]; then
+      add_dir "$PROJECT_DIR/.agents/skills"
+      add_dir "$PROJECT_DIR/.claude/skills"
+    fi
+    add_dir "$HOME/.gemini/config/skills"
+    for d in "$HOME"/.gemini/config/plugins/*/skills; do
+      if [ -d "$d" ]; then SEARCH_PATHS+=("$d"); fi
+    done
+    add_dir "$HOME/.agents/skills"
+    if [ -n "${ANTIGRAVITY_APP_DATA_DIR:-}" ]; then
+      add_dir "$ANTIGRAVITY_APP_DATA_DIR/builtin/skills"
+    fi
+    if [ -n "${GEMINI_HOME:-}" ]; then
+      add_dir "$GEMINI_HOME/antigravity-acp/builtin/skills"
+      add_dir "$GEMINI_HOME/config/skills"
+      for d in "$GEMINI_HOME"/config/plugins/*/skills; do
+        if [ -d "$d" ]; then SEARCH_PATHS+=("$d"); fi
+      done
+    fi
+    ;;
+  t3)
+    CODEX_HOME="${CODEX_HOME:-$HOME/.codex}"
+    if [ -n "$PROJECT_DIR" ]; then
+      add_dir "$PROJECT_DIR/.agents/skills"
+      add_dir "$PROJECT_DIR/.claude/skills"
+    fi
+    add_dir "$HOME/.agents/skills"
+    add_dir "$CODEX_HOME/skills"
+    add_dir "$CODEX_HOME/skills/.system"
+    add_dir "$HOME/.claude/skills"
+    add_dir "$HOME/.config/opencode/skills"
+    add_dir "$HOME/.gemini/config/skills"
+    for d in "$HOME"/.gemini/config/plugins/*/skills; do
+      if [ -d "$d" ]; then SEARCH_PATHS+=("$d"); fi
+    done
+    add_dir "$HOME/.config/muse/skills"
+    for d in "$HOME"/.t3/userdata/providers/antigravity/*/antigravity-acp/builtin/skills; do
+      if [ -d "$d" ]; then SEARCH_PATHS+=("$d"); fi
+    done
+    for d in "$HOME"/.t3/userdata/providers/antigravity/*/config/plugins/*/skills; do
+      if [ -d "$d" ]; then SEARCH_PATHS+=("$d"); fi
+    done
+    if [ -n "${ANTIGRAVITY_APP_DATA_DIR:-}" ]; then
+      add_dir "$ANTIGRAVITY_APP_DATA_DIR/builtin/skills"
+    fi
+    if [ -n "${GEMINI_HOME:-}" ]; then
+      add_dir "$GEMINI_HOME/antigravity-acp/builtin/skills"
+      add_dir "$GEMINI_HOME/config/skills"
+      for d in "$GEMINI_HOME"/config/plugins/*/skills; do
+        if [ -d "$d" ]; then SEARCH_PATHS+=("$d"); fi
+      done
+    fi
+    ;;
+esac
 
 if [ ${#SEARCH_PATHS[@]} -eq 0 ]; then
   echo "[]"
@@ -165,17 +272,26 @@ printf '\n]\n'
 # and multi-line values the same way.
 # shellcheck disable=SC2016  # $-free Python source, single quotes intended
 FILL_DESCRIPTIONS='
-import importlib.util, json, sys
+import importlib.util, json, os, sys
 spec = importlib.util.spec_from_file_location("find_org_skills", sys.argv[1])
 fos = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(fos)
+dedupe = sys.argv[2] != "claude"
 skills = json.load(sys.stdin)
+seen = set()
+rows = []
 for skill in skills:
-    with open(skill.pop("skill_md"), encoding="utf-8", errors="replace") as fh:
+    skill_md = skill.pop("skill_md")
+    if dedupe:
+        real = os.path.realpath(skill_md)
+        if real in seen:
+            continue
+        seen.add(real)
+    with open(skill_md, encoding="utf-8", errors="replace") as fh:
         fields = fos._frontmatter(fh.read())
     skill["description"] = fields.get("description", "")
-rows = [json.dumps({k: s[k] for k in ("name", "path", "description", "repo_url")}) for s in skills]
+    rows.append(json.dumps({k: skill[k] for k in ("name", "path", "description", "repo_url")}))
 print("[" + ",".join("\n  " + r for r in rows) + "\n]")
 '
 
-emit_skills | uv run --no-project --python '>=3.11' python -c "$FILL_DESCRIPTIONS" "$SCRIPT_DIR/find-org-skills.py"
+emit_skills | uv run --no-project --python '>=3.11' python -c "$FILL_DESCRIPTIONS" "$SCRIPT_DIR/find-org-skills.py" "$HOST"

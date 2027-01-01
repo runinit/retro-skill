@@ -21,6 +21,8 @@ result on a skipped signal is not a clean result.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 #: Host ids, in the order the docs list them.
 HOSTS = (
     "claude",
@@ -58,11 +60,12 @@ DEFAULT_SIGNALS = (
 )
 
 #: Environment variables a host exports per session, strongest marker first.
-#: CODEX_HOME is deliberately absent: it is a persistent user variable and may
-#: be exported on a host running another agent.
+#: CODEX_HOME and GEMINI_HOME are deliberately absent: they are persistent user
+#: variables and may be exported on a host running another agent.
 ENV_MARKERS = {
     "claude": ("CLAUDE_SESSION_ID",),
     "codex": ("CODEX_THREAD_ID",),
+    "antigravity": ("ANTIGRAVITY_CONVERSATION_ID", "ANTIGRAVITY_APP_DATA_DIR"),
     "t3": ("T3CODE_THREAD_ID",),
 }
 
@@ -97,24 +100,24 @@ def skipped_for(host: str | None, available: tuple[str, ...]) -> tuple[str, ...]
 
 
 def detect_host(
-    environ: dict[str, str],
+    environ: Mapping[str, str],
     claude_home_given: bool = False,
     codex_home_given: bool = False,
 ) -> str:
     """The host of this session, as find-org-skills.py resolves it.
 
-    Same precedence as before the registry: an explicit Claude home wins, then
-    an explicit Codex home or a per-session Codex marker, then a T3 Code
-    session, else Claude Code. CODEX_HOME as a plain environment variable is no
-    marker: it is a persistent user variable and may be exported on a host
-    running another agent.
+    An explicit Claude home wins, then an explicit Codex home, then a T3 Code
+    session (before Codex and Antigravity so nested agents inside T3 resolve to
+    t3), then Codex, then Antigravity, else Claude Code. CODEX_HOME and
+    GEMINI_HOME as plain environment variables are no markers: they are
+    persistent user variables and may be exported on a host running another
+    agent.
     """
     if claude_home_given:
         return "claude"
-    if codex_home_given or any(
-        environ.get(marker) for marker in ENV_MARKERS.get("codex", ())
-    ):
+    if codex_home_given:
         return "codex"
-    if any(environ.get(marker) for marker in ENV_MARKERS.get("t3", ())):
-        return "t3"
+    for host in ("t3", "codex", "antigravity"):
+        if any(environ.get(marker) for marker in ENV_MARKERS.get(host, ())):
+            return host
     return "claude"

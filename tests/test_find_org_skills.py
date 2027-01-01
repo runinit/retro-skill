@@ -10,10 +10,14 @@ import importlib.util
 import io
 import json
 import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
+
+from git_env import clean_git_env
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -513,25 +517,231 @@ class HostDetection(unittest.TestCase):
         self.assertEqual(self.detect({"CODEX_THREAD_ID": "t"}), "codex")
         self.assertEqual(self.detect({"T3CODE_THREAD_ID": "t"}), "t3")
 
+    def test_antigravity_markers_select_antigravity(self):
+        self.assertEqual(
+            self.detect({"ANTIGRAVITY_CONVERSATION_ID": "c"}), "antigravity"
+        )
+        self.assertEqual(
+            self.detect({"ANTIGRAVITY_APP_DATA_DIR": "/tmp/ag"}), "antigravity"
+        )
+
     def test_a_codex_home_alone_is_no_marker(self):
         # CODEX_HOME is a persistent user variable, not a per-session one.
         self.assertEqual(self.detect({"CODEX_HOME": "/x"}), "claude")
 
-    def test_an_explicit_home_wins_over_a_marker(self):
+    def test_gemini_home_alone_is_no_marker(self):
+        self.assertEqual(self.detect({"GEMINI_HOME": "/x"}), "claude")
+
+    def test_explicit_home_wins_over_t3(self):
         self.assertEqual(
             self.detect(
-                {"T3CODE_THREAD_ID": "t", "CODEX_THREAD_ID": "c"},
+                {
+                    "T3CODE_THREAD_ID": "t",
+                    "CODEX_THREAD_ID": "c",
+                    "ANTIGRAVITY_CONVERSATION_ID": "a",
+                },
                 claude_home_given=True,
             ),
             "claude",
         )
         self.assertEqual(
-            self.detect({"T3CODE_THREAD_ID": "t"}, codex_home_given=True), "codex"
+            self.detect(
+                {"T3CODE_THREAD_ID": "t", "ANTIGRAVITY_CONVERSATION_ID": "a"},
+                codex_home_given=True,
+            ),
+            "codex",
         )
 
-    def test_codex_wins_over_t3(self):
+    def test_t3_wins_over_codex_and_antigravity(self):
         self.assertEqual(
-            self.detect({"T3CODE_THREAD_ID": "t", "CODEX_THREAD_ID": "c"}), "codex"
+            self.detect(
+                {
+                    "T3CODE_THREAD_ID": "t",
+                    "CODEX_THREAD_ID": "c",
+                    "ANTIGRAVITY_CONVERSATION_ID": "a",
+                }
+            ),
+            "t3",
+        )
+        self.assertEqual(
+            self.detect(
+                {"T3CODE_THREAD_ID": "t", "ANTIGRAVITY_APP_DATA_DIR": "/tmp/ag"}
+            ),
+            "t3",
+        )
+
+
+class CollectAntigravity(unittest.TestCase):
+    def _write_skill(self, path: Path, name: str, desc: str) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            f'---\nname: {name}\ndescription: "{desc}"\n---\n# {name}\n',
+            encoding="utf-8",
+        )
+
+    def test_reads_all_roots_env_vars_and_deduplicates_symlinks(self):
+        home = Path(tempfile.mkdtemp())
+        project = Path(tempfile.mkdtemp())
+        app_data = Path(tempfile.mkdtemp())
+        gemini_home = Path(tempfile.mkdtemp())
+        for d in (home, project, app_data, gemini_home):
+            self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+
+        self._write_skill(
+            home / ".gemini" / "config" / "skills" / "user-gemini" / "SKILL.md",
+            "user-gemini",
+            "User Gemini skill",
+        )
+        self._write_skill(
+            home
+            / ".gemini"
+            / "config"
+            / "plugins"
+            / "ponytail"
+            / "skills"
+            / "ponytail"
+            / "SKILL.md",
+            "ponytail",
+            "User plugin skill",
+        )
+        self._write_skill(
+            home / ".agents" / "skills" / "shared-agent" / "SKILL.md",
+            "shared-agent",
+            "Shared agent skill",
+        )
+        self._write_skill(
+            app_data / "builtin" / "skills" / "ag-builtin" / "SKILL.md",
+            "ag-builtin",
+            "App data builtin skill",
+        )
+        self._write_skill(
+            gemini_home
+            / "antigravity-acp"
+            / "builtin"
+            / "skills"
+            / "gemini-builtin"
+            / "SKILL.md",
+            "gemini-builtin",
+            "Gemini home builtin skill",
+        )
+        self._write_skill(
+            gemini_home / "config" / "skills" / "gemini-config" / "SKILL.md",
+            "gemini-config",
+            "Gemini home config skill",
+        )
+        self._write_skill(
+            gemini_home
+            / "config"
+            / "plugins"
+            / "ext"
+            / "skills"
+            / "gemini-plugin"
+            / "SKILL.md",
+            "gemini-plugin",
+            "Gemini home plugin skill",
+        )
+        self._write_skill(
+            project / ".agents" / "skills" / "proj-agents" / "SKILL.md",
+            "proj-agents",
+            "Project agents skill",
+        )
+        self._write_skill(
+            project / ".claude" / "skills" / "proj-claude" / "SKILL.md",
+            "proj-claude",
+            "Project claude skill",
+        )
+        # Duplicate via symlink in project/.claude/skills -> project/.agents/skills
+        (project / ".claude" / "skills" / "proj-agents").symlink_to(
+            project / ".agents" / "skills" / "proj-agents"
+        )
+
+        skills = fos.collect_antigravity(
+            home,
+            project,
+            environ={
+                "ANTIGRAVITY_APP_DATA_DIR": str(app_data),
+                "GEMINI_HOME": str(gemini_home),
+            },
+        )
+        names = [s["name"] for s in skills]
+        self.assertEqual(
+            names,
+            [
+                "ag-builtin",
+                "gemini-builtin",
+                "gemini-config",
+                "gemini-plugin",
+                "ponytail",
+                "proj-agents",
+                "proj-claude",
+                "shared-agent",
+                "user-gemini",
+            ],
+        )
+        self.assertTrue(all(s["marketplace"] == "antigravity" for s in skills))
+
+    def test_cli_explicit_and_auto_host_with_project(self):
+        home = Path(tempfile.mkdtemp())
+        project = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, home, ignore_errors=True)
+        self.addCleanup(shutil.rmtree, project, ignore_errors=True)
+
+        self._write_skill(
+            home / ".gemini" / "config" / "skills" / "user-ag" / "SKILL.md",
+            "user-ag",
+            "User AG",
+        )
+        self._write_skill(
+            project / ".agents" / "skills" / "repo-ag" / "SKILL.md",
+            "repo-ag",
+            "Repo AG",
+        )
+        script = REPO_ROOT / "skills" / "retro" / "scripts" / "find-org-skills.py"
+        base_env = {
+            k: v
+            for k, v in clean_git_env().items()
+            if k
+            not in (
+                "T3CODE_THREAD_ID",
+                "CODEX_THREAD_ID",
+                "ANTIGRAVITY_CONVERSATION_ID",
+                "ANTIGRAVITY_APP_DATA_DIR",
+                "GEMINI_HOME",
+                "CLAUDE_HOME",
+                "CODEX_HOME",
+            )
+        }
+        base_env["HOME"] = str(home)
+
+        explicit = subprocess.run(
+            [
+                sys.executable,
+                str(script),
+                "--host",
+                "antigravity",
+                "--project",
+                str(project),
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+            env=base_env,
+        )
+        self.assertEqual(
+            [s["name"] for s in json.loads(explicit.stdout)],
+            ["repo-ag", "user-ag"],
+        )
+
+        auto = subprocess.run(
+            [sys.executable, str(script), "--project", str(project)],
+            capture_output=True,
+            text=True,
+            check=True,
+            env={**base_env, "ANTIGRAVITY_CONVERSATION_ID": "conv-1"},
+        )
+        self.assertEqual(
+            [s["name"] for s in json.loads(auto.stdout)],
+            ["repo-ag", "user-ag"],
         )
 
 
@@ -546,8 +756,10 @@ class CollectT3(unittest.TestCase):
     def test_reads_plugin_muse_and_project_roots_and_deduplicates_symlinks(self):
         home = Path(tempfile.mkdtemp())
         project = Path(tempfile.mkdtemp())
+        gemini_home = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, home, ignore_errors=True)
         self.addCleanup(shutil.rmtree, project, ignore_errors=True)
+        self.addCleanup(shutil.rmtree, gemini_home, ignore_errors=True)
 
         self._write_skill(
             home
@@ -560,6 +772,11 @@ class CollectT3(unittest.TestCase):
             / "SKILL.md",
             "ponytail",
             "Antigravity plugin skill",
+        )
+        self._write_skill(
+            gemini_home / "config" / "skills" / "gemini-home-skill" / "SKILL.md",
+            "gemini-home-skill",
+            "Gemini home config skill",
         )
         self._write_skill(
             home / ".config" / "muse" / "skills" / "muse-only" / "SKILL.md",
@@ -577,9 +794,13 @@ class CollectT3(unittest.TestCase):
             project / ".agents" / "skills" / "proj-skill"
         )
 
-        skills = fos.collect_t3(home, project)
+        skills = fos.collect_t3(
+            home, project, environ={"GEMINI_HOME": str(gemini_home)}
+        )
         names = [s["name"] for s in skills]
-        self.assertEqual(names, ["muse-only", "ponytail", "proj-skill"])
+        self.assertEqual(
+            names, ["gemini-home-skill", "muse-only", "ponytail", "proj-skill"]
+        )
 
 
 if __name__ == "__main__":

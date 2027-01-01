@@ -174,6 +174,7 @@ class HostRegistry(unittest.TestCase):
         hosts = host_registry.HOSTS
         self.assertEqual(len(hosts), len(set(hosts)))
         self.assertTrue(set(host_registry.ENV_MARKERS) <= set(hosts))
+        self.assertIn("antigravity", host_registry.ENV_MARKERS)
         self.assertEqual(set(host_registry.NATIVE_READERS), set(hosts))
         scripts = REPO_ROOT / "skills" / "retro" / "scripts"
         for host, reader in host_registry.NATIVE_READERS.items():
