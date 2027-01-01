@@ -362,6 +362,32 @@ class DrainTest(unittest.TestCase):
         self.assertIn("changed since scan", res["stderr"])
         self.assertTrue(path.is_file())  # not drained
 
+    def test_drain_accepts_uppercase_expect_sha256(self):
+        path = _write(self.memory, "feedback_x.md", FEEDBACK)
+        expected = hashlib.sha256(path.read_bytes()).hexdigest().upper()
+        wrong = ("0" if expected[0] != "0" else "1") + expected[1:]
+        rejected = _run_drain(path, self.root, expect_sha256=wrong)
+        self.assertEqual(rejected["rc"], 2)
+        self.assertIn("changed since scan", rejected["stderr"])
+        self.assertTrue(path.is_file())
+        accepted = _run_drain(path, self.root, expect_sha256=expected)
+        self.assertEqual(accepted["rc"], 0, accepted["stderr"])
+        self.assertFalse(path.is_file())
+        self.assertTrue((self.memory / ".promoted" / "feedback_x.md").is_file())
+
+    def test_drain_prunes_dot_slash_link_and_keeps_siblings(self):
+        path = _write(self.memory, "note.md", FEEDBACK)
+        _write(
+            self.memory,
+            "MEMORY.md",
+            "- **G**: [Keep](other.md) · [Note](./note.md) — hook\n"
+            "- [Note](./note.md) — solo\n",
+        )
+        res = _run_drain(path, self.root)
+        self.assertEqual(res["rc"], 0, res["stderr"])
+        index = (self.memory / "MEMORY.md").read_text(encoding="utf-8")
+        self.assertEqual(index, "- **G**: [Keep](other.md)\n")
+
     def test_drain_tombstones_and_prunes_index(self):
         path = _write(self.memory, "feedback_x.md", FEEDBACK)
         _write(

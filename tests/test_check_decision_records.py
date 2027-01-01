@@ -726,6 +726,29 @@ class ConfinementTest(unittest.TestCase):
         self.assertNotIn("SECRET TITLE", json.dumps(r))
         self.assertEqual(r["records"][0]["missing"], ["lnk/*.txt", "lnk/f.txt"])
 
+    def test_glob_skips_ignored_dirs_and_external_symlinks(self):
+        outside = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, outside)
+        (outside / "config").write_text("x", encoding="utf-8")
+        (outside / "ext.ts").write_text("x", encoding="utf-8")
+        (outside / "ext.py").write_text("x", encoding="utf-8")
+        for skipped in (".git", "node_modules", "vendor", ".venv"):
+            self.repo.write(f"{skipped}/config", "x")
+            self.repo.write(f"{skipped}/mod.ts", "x")
+            self.repo.write(f"{skipped}/mod.py", "x")
+        (self.repo.root / "config").symlink_to(outside / "config")
+        (self.repo.root / "ext.ts").symlink_to(outside / "ext.ts")
+        (self.repo.root / "ext.py").symlink_to(outside / "ext.py")
+        for pattern in ("**/config", "**/*.ts", "**/*.py", "vendor/*.py"):
+            with self.subTest(pattern=pattern, stage="only-skipped-or-external"):
+                self.assertFalse(cdr.anchor_exists(self.repo.root, pattern))
+        self.repo.write("src/config", "x")
+        self.repo.write("src/app.ts", "x")
+        self.repo.write("src/app.py", "x")
+        for pattern in ("**/config", "**/*.ts", "**/*.py"):
+            with self.subTest(pattern=pattern, stage="real-source"):
+                self.assertTrue(cdr.anchor_exists(self.repo.root, pattern))
+
     def test_rule_example_in_a_code_fence_is_not_a_record(self):
         self.repo.write(
             "AGENTS.md",

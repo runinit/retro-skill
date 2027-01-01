@@ -176,8 +176,8 @@ def _moved(requested: str, final: str) -> bool:
     )
 
 
-def _public_address(host: str, port: int) -> str:
-    """The first address `host` resolves to; OSError when any is not public."""
+def _public_addresses(host: str, port: int) -> list[str]:
+    """All deduplicated addresses `host` resolves to; OSError if any is not public."""
     infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     if not infos:
         raise OSError(f"{host} does not resolve")
@@ -188,15 +188,28 @@ def _public_address(host: str, port: int) -> str:
             raise OSError(
                 f"{host} resolves to {address}, which is not a public address"
             )
-    return str(infos[0][4][0])
+    return list(dict.fromkeys(str(info[4][0]) for info in infos))
+
+
+def _public_address(host: str, port: int) -> str:
+    """The first address `host` resolves to; OSError when any is not public."""
+    return _public_addresses(host, port)[0]
 
 
 class _PublicHTTPSConnection(http.client.HTTPSConnection):
-    """Connects only to the public address it has just checked."""
+    """Connects only to public addresses it has just checked."""
 
     def connect(self) -> None:
-        address = _public_address(self.host, self.port)
-        sock = socket.create_connection((address, self.port), self.timeout)
+        last_error: OSError | None = None
+        sock: socket.socket | None = None
+        for address in _public_addresses(self.host, self.port):
+            try:
+                sock = socket.create_connection((address, self.port), self.timeout)
+                break
+            except OSError as exc:
+                last_error = exc
+        if sock is None:
+            raise last_error or OSError(f"could not connect to {self.host}")
         self.sock = self._context.wrap_socket(sock, server_hostname=self.host)  # ty: ignore[missing-attribute]  # CPython sets _context, typeshed omits it
 
 

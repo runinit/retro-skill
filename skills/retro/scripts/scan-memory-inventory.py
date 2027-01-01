@@ -63,7 +63,6 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import importlib.util
 import json
 import os
 import re
@@ -73,19 +72,11 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
+# The tests or siblings may load this script by path without scripts/ on sys.path.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from sibling_loader import load_sibling
 
-def _load_masking():
-    """mask-secrets.py, loaded by path: its name is hyphenated like ours."""
-    path = Path(__file__).resolve().parent / "mask-secrets.py"
-    spec = importlib.util.spec_from_file_location("mask_secrets", path)
-    if spec is None or spec.loader is None:
-        raise ImportError(f"cannot load {path}")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-_masking = _load_masking()
+_masking = load_sibling(__file__, "mask-secrets.py")
 
 DEFAULT_PROJECTS_DIR = Path.home() / ".claude" / "projects"
 INDEX_FILE = "MEMORY.md"
@@ -677,7 +668,7 @@ def _prune_index_line(line: str, name: str) -> str | None:
     marker_match = INDEX_MARKER.match(content)
     marker = marker_match.group(0) if marker_match else ""
     body = content[len(marker) :]
-    link = re.compile(r"\[[^\]]*\]\(" + re.escape(name) + r"\)")
+    link = re.compile(r"\[[^\]]*\]\((?:\./)?" + re.escape(name) + r"\)")
 
     segments: list[str] = []
     bare_label = False
@@ -754,7 +745,7 @@ def _rewrite_index(index_path: Path, name: str) -> None:
         before = index_path.read_bytes()
         kept = []
         for line in before.decode("utf-8", errors="replace").splitlines(keepends=True):
-            if f"]({name})" not in line:
+            if f"]({name})" not in line and f"](./{name})" not in line:
                 kept.append(line)
                 continue
             pruned = _prune_index_line(line, name)
@@ -942,18 +933,19 @@ def cmd_drain(args) -> int:
             file=sys.stderr,
         )
         return 2
+    expect_sha256 = args.expect_sha256.lower() if args.expect_sha256 else None
     if resolved.name == INDEX_FILE:
-        return _drain_inline(resolved, args.expect_sha256)
+        return _drain_inline(resolved, expect_sha256)
     try:
         raw = resolved.read_bytes()
     except OSError:
         print(f"drain refused: cannot read source {resolved}", file=sys.stderr)
         return 2
     source_sha = hashlib.sha256(raw).hexdigest()
-    if args.expect_sha256 and source_sha != args.expect_sha256:
+    if expect_sha256 and source_sha != expect_sha256:
         print(
             "drain refused: source changed since scan "
-            f"(expected {args.expect_sha256[:12]}, found {source_sha[:12]})",
+            f"(expected {expect_sha256[:12]}, found {source_sha[:12]})",
             file=sys.stderr,
         )
         return 2
@@ -973,13 +965,13 @@ def cmd_drain(args) -> int:
         print(f"drain refused: cannot move source {resolved}", file=sys.stderr)
         return 2
     taken_sha = hashlib.sha256(taken.read_bytes()).hexdigest()
-    if args.expect_sha256 and taken_sha != args.expect_sha256:
+    if expect_sha256 and taken_sha != expect_sha256:
         restored = _place(taken, [resolved])
         if restored is not None:
             staging.rmdir()
         print(
             "drain refused: source changed since scan "
-            f"(expected {args.expect_sha256[:12]}, found {taken_sha[:12]})"
+            f"(expected {expect_sha256[:12]}, found {taken_sha[:12]})"
             + ("" if restored else f"; the file is kept at {taken}"),
             file=sys.stderr,
         )

@@ -240,6 +240,60 @@ class TestProbeTargets(unittest.TestCase):
                 cus._public_address("docs.example.org", 443), "93.184.215.14"
             )
 
+    def test_connect_falls_back_from_unreachable_ipv6_to_ipv4(self):
+        ipv6 = "2606:2800:220:1:248:1893:25c8:1946"
+        ipv4 = "93.184.215.14"
+        raw_sock = mock.Mock(name="raw_sock")
+        tls_sock = mock.Mock(name="tls_sock")
+        ctx = mock.Mock(name="ssl_context")
+        ctx.wrap_socket.return_value = tls_sock
+        conn = cus._PublicHTTPSConnection("docs.example.org", 443, context=ctx)
+        with (
+            self._resolves_to(ipv6, ipv4),
+            mock.patch.object(
+                cus.socket,
+                "create_connection",
+                side_effect=[OSError("Network is unreachable"), raw_sock],
+            ) as create,
+        ):
+            conn.connect()
+        self.assertEqual(
+            [call.args[0] for call in create.call_args_list],
+            [(ipv6, 443), (ipv4, 443)],
+        )
+        ctx.wrap_socket.assert_called_once_with(
+            raw_sock, server_hostname="docs.example.org"
+        )
+        self.assertIs(conn.sock, tls_sock)
+
+    def test_connect_raises_when_all_public_addresses_fail(self):
+        ctx = mock.Mock(name="ssl_context")
+        conn = cus._PublicHTTPSConnection("docs.example.org", 443, context=ctx)
+        with (
+            self._resolves_to("2606:2800:220:1:248:1893:25c8:1946", "93.184.215.14"),
+            mock.patch.object(
+                cus.socket,
+                "create_connection",
+                side_effect=[
+                    OSError("Network is unreachable"),
+                    OSError("Connection refused"),
+                ],
+            ),
+            self.assertRaisesRegex(OSError, "Connection refused"),
+        ):
+            conn.connect()
+
+    def test_connect_refuses_host_if_any_resolved_address_is_non_public(self):
+        ctx = mock.Mock(name="ssl_context")
+        conn = cus._PublicHTTPSConnection("docs.example.org", 443, context=ctx)
+        with (
+            self._resolves_to("2606:2800:220:1:248:1893:25c8:1946", "127.0.0.1"),
+            mock.patch.object(cus.socket, "create_connection") as create,
+            self.assertRaisesRegex(OSError, "not a public address"),
+        ):
+            conn.connect()
+        create.assert_not_called()
+
     def test_redirect_to_http_is_refused(self):
         handler = cus._HTTPSOnlyRedirects()
         request = urllib.request.Request("https://docs.example.org/a")

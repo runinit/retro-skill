@@ -462,22 +462,30 @@ def _glob_regex(pattern: str) -> re.Pattern:
         return re.compile(re.escape(pattern) + r"\Z")
 
 
+SKIP_DIRS = {".git", "node_modules", "vendor", ".venv"}
+
+
 def _glob_matches(repo: Path, pattern: str) -> bool:
     """Whether a glob matches a path below the root, without leaving it."""
-    try:
-        matches = repo.glob(pattern)
-        return any(_inside(repo, str(m.relative_to(repo))) is not None for m in matches)
-    except (ValueError, NotImplementedError):
-        # Path.glob refuses some patterns (** inside a segment on 3.11); match
-        # the walked tree with the same meaning instead.
-        rx = _glob_regex(pattern)
-        for root, dirs, files in os.walk(repo):
-            dirs[:] = [d for d in dirs if d != ".git"]
-            base = Path(root).relative_to(repo)
-            for name in dirs + files:
-                if rx.match((base / name).as_posix()):
-                    return True
-        return False
+    if "**" not in pattern:
+        try:
+            return any(
+                not any(part in SKIP_DIRS for part in m.relative_to(repo).parts)
+                and _inside(repo, str(m.relative_to(repo))) is not None
+                for m in repo.glob(pattern)
+            )
+        except (ValueError, NotImplementedError):
+            pass
+    # Walk directly for ** (avoiding skipped dirs and Python 3.11 edge cases).
+    rx = _glob_regex(pattern)
+    for root, dirs, files in os.walk(repo):
+        dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
+        base = Path(root).relative_to(repo)
+        for name in dirs + files:
+            rel = (base / name).as_posix()
+            if rx.match(rel) and _inside(repo, rel) is not None:
+                return True
+    return False
 
 
 def _exists_as_written(repo: Path, touch: str) -> bool:
@@ -529,9 +537,6 @@ def agents_sections(text: str) -> list[tuple[str, list[Token]]]:
     if head is not None:
         sections.append((head, tokens[start:]))
     return sections
-
-
-SKIP_DIRS = {".git", "node_modules", "vendor", ".venv"}
 
 
 def _agents_files(repo: Path) -> list[Path]:
