@@ -666,5 +666,149 @@ class SubagentScopeTest(unittest.TestCase):
         self.assertEqual(scope["artefacts"], [])
 
 
+class DelegateTaskChildThreadsTest(unittest.TestCase):
+    """Native parent transcripts surface T3 `delegate_task` child threads."""
+
+    def test_antigravity_delegate_task_surfaces_child_thread_id(self) -> None:
+        rows = [
+            {
+                "type": "USER_INPUT",
+                "step_index": 1,
+                "created_at": "2026-12-11T10:00:00Z",
+                "content": "Delegate this task",
+            },
+            {
+                "type": "PLANNER_RESPONSE",
+                "step_index": 2,
+                "created_at": "2026-12-11T10:00:01Z",
+                "tool_calls": [
+                    {
+                        "name": "mcp_t3-code_e9655636_delegate_task",
+                        "args": {"task": json.dumps("Inspect module")},
+                    },
+                    {
+                        "name": "run_command",
+                        "args": {"CommandLine": json.dumps("echo decoy")},
+                    },
+                ],
+            },
+            {
+                "type": "GENERIC",
+                "step_index": 3,
+                "status": "DONE",
+                "created_at": "2026-12-11T10:00:02Z",
+                "content": (
+                    "Created At: 2026-12-11T10:00:02Z\n"
+                    '{"childThreadId": "t3-ag-child-1", "status": "queued"}'
+                ),
+            },
+            {
+                "type": "GENERIC",
+                "step_index": 4,
+                "status": "DONE",
+                "created_at": "2026-12-11T10:00:03Z",
+                "content": (
+                    "Created At: 2026-12-11T10:00:03Z\n"
+                    '{"childThreadId": "not-a-delegate-child"}'
+                ),
+            },
+        ]
+        with tempfile.TemporaryDirectory() as temp:
+            path = _write(Path(temp) / "transcript.jsonl", rows)
+            scope = dss.collect(path)
+        self.assertEqual(scope["child_threads_not_read"], ["t3-ag-child-1"])
+
+    def test_claude_delegate_task_extracts_children_and_ignores_unrelated_tools(
+        self,
+    ) -> None:
+        events = [
+            {
+                "type": "assistant",
+                "timestamp": "2026-12-11T10:00:00Z",
+                "message": {
+                    "content": [
+                        {
+                            "type": "tool_use",
+                            "id": "d1",
+                            "name": "mcp__t3-code__delegate_task",
+                            "input": {"prompt": "child 1"},
+                        },
+                        {
+                            "type": "tool_use",
+                            "id": "d2",
+                            "name": "delegate_task",
+                            "input": {"prompt": "child 2"},
+                        },
+                        {
+                            "type": "tool_use",
+                            "id": "a1",
+                            "name": "Agent",
+                            "input": {"prompt": "not delegate_task"},
+                        },
+                        {
+                            "type": "tool_use",
+                            "id": "b1",
+                            "name": "Bash",
+                            "input": {"command": "cat output.json"},
+                        },
+                        {
+                            "type": "tool_use",
+                            "id": 99,
+                            "name": "delegate_task",
+                            "input": "malformed",
+                        },
+                    ]
+                },
+            },
+            {
+                "type": "user",
+                "timestamp": "2026-12-11T10:00:01Z",
+                "message": {
+                    "content": [
+                        {
+                            "type": "tool_result",
+                            "tool_use_id": "d1",
+                            "content": [
+                                {"type": "text", "text": "Dispatched:\n"},
+                                {
+                                    "type": "text",
+                                    "text": '{"childThreadId": "t3-claude-1"}',
+                                },
+                                123,
+                                {"type": "text", "text": None},
+                            ],
+                        },
+                        {
+                            "type": "tool_result",
+                            "tool_use_id": "d2",
+                            "content": json.dumps(
+                                {
+                                    "child_thread_id": "t3-claude-2",
+                                    "childThreadId": "t3-claude-1",
+                                }
+                            ),
+                        },
+                        {
+                            "type": "tool_result",
+                            "tool_use_id": "a1",
+                            "content": '{"childThreadId": "decoy-agent"}',
+                        },
+                        {
+                            "type": "tool_result",
+                            "tool_use_id": "b1",
+                            "content": '{"childThreadId": "decoy-bash"}',
+                        },
+                    ]
+                },
+            },
+        ]
+        with tempfile.TemporaryDirectory() as temp:
+            path = _write(Path(temp) / "session.jsonl", events)
+            scope = dss.collect(path)
+        self.assertEqual(
+            scope["child_threads_not_read"], ["t3-claude-1", "t3-claude-2"]
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

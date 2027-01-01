@@ -224,7 +224,9 @@ class MetricsTest(unittest.TestCase):
     def test_accepts_output_format_json_flag(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "session.jsonl"
-            path.write_text('{"type":"user","message":{"content":"hi"}}\n', encoding="utf-8")
+            path.write_text(
+                '{"type":"user","message":{"content":"hi"}}\n', encoding="utf-8"
+            )
             result = subprocess.run(
                 [
                     sys.executable,
@@ -241,6 +243,60 @@ class MetricsTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         parsed = json.loads(result.stdout)
         self.assertEqual(parsed["schema_version"], 1)
+
+    def test_native_t3_rows_and_multi_provider_combine(self):
+        t3_rows = [
+            {
+                "type": "user_message",
+                "threadId": "thread-mp-1",
+                "runId": "run-1",
+                "startedAt": "2026-12-11T10:00:00Z",
+                "text": "Run both providers",
+                "nativeItemRef": {"driver": "claudeAgent", "nativeId": "c-1"},
+            },
+            {
+                "type": "assistant_message",
+                "threadId": "thread-mp-1",
+                "runId": "run-2",
+                "completedAt": "2026-12-11T10:00:20Z",
+                "text": "Done",
+                "nativeItemRef": {"driver": "codex", "nativeId": "x-1"},
+            },
+        ]
+        t3_report = self.metrics.collect(t3_rows)
+        self.assertEqual(t3_report["provenance"]["runtime"], "t3code")
+        self.assertEqual(t3_report["provenance"]["session_id"], "thread-mp-1")
+        self.assertEqual(
+            t3_report["provenance"]["tool_environment"], "claudeAgent,codex"
+        )
+        self.assertEqual(t3_report["timing"]["observed_span_seconds"], 20.0)
+        self.assertEqual(t3_report["usage"]["status"], "unknown")
+
+        codex_report = self.metrics.collect(
+            [
+                {
+                    "timestamp": "2026-12-11T10:00:10Z",
+                    "type": "session_meta",
+                    "payload": {"id": "codex-1", "cli_version": "0.166.0"},
+                },
+                {
+                    "timestamp": "2026-12-11T10:00:30Z",
+                    "type": "event_msg",
+                    "payload": {
+                        "type": "token_count",
+                        "info": {"total_token_usage": {"total_tokens": 100}},
+                    },
+                },
+            ]
+        )
+        combined = self.metrics.combine([t3_report, codex_report], "excluded")
+        self.assertEqual(combined["observed_interval_union_seconds"], 30.0)
+        self.assertEqual(combined["timing_coverage"], "all")
+        self.assertEqual(combined["usage"]["status"], "unknown")
+        self.assertEqual(
+            [r["provenance"]["runtime"] for r in combined["reports"]],
+            ["t3code", "codex"],
+        )
 
 
 if __name__ == "__main__":

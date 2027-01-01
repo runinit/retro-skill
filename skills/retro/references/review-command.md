@@ -117,7 +117,13 @@ previous review>` to both scripts.
 
 **Child threads (T3).** A T3 thread's subagents run in threads of their own,
 not in its transcript; the transcript shows each as a `subagent` system event,
-and both scripts list them in `child_threads_not_read`. List them with
+and both scripts list them in `child_threads_not_read`. In multi-provider
+threads, spawning agents from different providers keeps each provider's native
+log separate while T3 records uniform turn items and child threads; even when
+reading a native Antigravity, Claude, or Codex parent transcript directly,
+`delegate_task` child threads surface in `child_threads_not_read`, and a
+combined multi-runtime transcript infers `host: "t3"` to gate Claude-only
+signals. List them with
 `--children`, then convert and pre-pass each child that `has_activity`, exactly
 as the main thread (Step 2, then this step), and repeat for its own children:
 

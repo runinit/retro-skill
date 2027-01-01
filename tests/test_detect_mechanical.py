@@ -1922,3 +1922,55 @@ class TestInferredHostGating(unittest.TestCase):
         report = self._run_cli(self._events(), "--signals", "A1")
         self.assertEqual(report["signals_run"], ["A1"])
         self.assertNotIn("signals_skipped", report)
+
+    def test_infer_host_handles_zero_one_and_multiple_runtimes(self):
+        def with_runtime(runtime: str) -> dict:
+            return {
+                **user_msg("turn"),
+                "retro_metrics": {
+                    "schema_version": 1,
+                    "provenance": {"runtime": runtime},
+                },
+            }
+
+        self.assertIsNone(detect.infer_host([user_msg("plain claude")]))
+        self.assertIsNone(detect.infer_host([with_runtime("unknown-runtime")]))
+        self.assertEqual(detect.infer_host([with_runtime("codex")]), "codex")
+        self.assertEqual(detect.infer_host([with_runtime("t3code")]), "t3")
+        self.assertEqual(
+            detect.infer_host([with_runtime("unknown-runtime"), with_runtime("codex")]),
+            "codex",
+        )
+        self.assertEqual(
+            detect.infer_host([with_runtime("claude"), with_runtime("codex")]),
+            "t3",
+        )
+        self.assertEqual(
+            detect.infer_host([with_runtime("antigravity"), with_runtime("codex")]),
+            "t3",
+        )
+
+    def test_combined_multi_provider_transcript_infers_t3_and_gates_signals(self):
+        claude_start = {
+            **user_msg("Parent turn"),
+            "timestamp": "2026-10-01T10:00:00Z",
+            "retro_metrics": {
+                "schema_version": 1,
+                "provenance": {"runtime": "claude", "session_id": "c1"},
+            },
+        }
+        codex_turn = {
+            **user_msg("Child turn"),
+            "timestamp": "2026-10-01T10:01:00Z",
+            "retro_metrics": {
+                "schema_version": 1,
+                "provenance": {"runtime": "codex", "session_id": "x1"},
+            },
+        }
+        pair = tool_use_pair(
+            "t1", "Bash", {"command": "cat src/app.py"}, "print(1)\n", False
+        )
+        report = self._run_cli([claude_start, codex_turn, *pair])
+        self.assertEqual(report["host"], "t3")
+        self.assertIn("A11", report["signals_skipped"])
+        self.assertNotIn("A11", [f["signal"] for f in report["findings"]])

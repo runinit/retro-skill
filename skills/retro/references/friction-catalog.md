@@ -301,7 +301,12 @@ named by its UUID has subagents: a converted transcript
 keeps its children as threads of their own: `derive-session-scope.py` and the
 collector name them in `child_threads_not_read` (and the collector is not
 `complete`) until each is converted with `t3code-transcript.py --thread
-<child_thread_id>` and read.
+<child_thread_id>` and read. In multi-provider threads, spawning agents from
+different providers keeps each provider's native log separate while T3 records
+uniform turn items and child threads (`--children`); even when reading a native
+Antigravity, Claude, or Codex parent transcript directly, `delegate_task` child
+threads surface in `child_threads_not_read`, and a combined multi-runtime
+transcript infers `host: "t3"` to gate Claude-only signals.
 Their writes count like the main loop's, and an artefact a subagent created
 but the main loop only mentioned counts as created. `transcripts` in the
 output (and `transcripts read: 1 main + N subagent` in the text) names the

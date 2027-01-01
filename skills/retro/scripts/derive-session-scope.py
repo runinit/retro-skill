@@ -2070,7 +2070,9 @@ def _result_text(block: dict[str, Any]) -> str:
         return content
     if isinstance(content, list):
         return "\n".join(
-            part.get("text", "") for part in content if isinstance(part, dict)
+            part["text"]
+            for part in content
+            if isinstance(part, dict) and isinstance(part.get("text"), str)
         )
     return ""
 
@@ -2443,8 +2445,45 @@ def scan_transcripts(
     return merged
 
 
+_DELEGATE_CHILD_ID_RE = re.compile(r'"child_?[tT]hread_?[iI]d"\s*:\s*"([^"]+)"')
+
+
+def _is_delegate_tool_use(block: dict[str, Any]) -> bool:
+    """True for T3 `delegate_task` calls, raw or mapped by antigravity-transcript."""
+    name = block.get("name")
+    if not isinstance(name, str):
+        return False
+    if name == "delegate_task" or name.endswith("_delegate_task"):
+        return True
+    payload = block.get("input")
+    return name == "Agent" and isinstance(payload, dict) and "task" in payload
+
+
+def _delegate_child_ids(block: dict[str, Any]) -> list[str]:
+    """Child thread ids reported in a `delegate_task` tool_result payload."""
+    text = _result_text(block)
+    if not text:
+        return []
+    found: list[str] = []
+    try:
+        parsed = json.loads(text)
+    except json.JSONDecodeError:
+        parsed = None
+    if isinstance(parsed, dict):
+        for key in ("childThreadId", "child_thread_id"):
+            val = parsed.get(key)
+            if isinstance(val, str) and val and val not in found:
+                found.append(val)
+    if not found:
+        for match in _DELEGATE_CHILD_ID_RE.finditer(text):
+            val = match.group(1)
+            if val and val not in found:
+                found.append(val)
+    return found
+
+
 def transcript_contents(transcript: Path) -> list[str]:
-    """The child threads a converted T3 transcript names, after checking that
+    """The child threads a T3 or native transcript names, after checking that
     the file is a transcript at all.
 
     Native Antigravity, T3, and Codex rollouts are auto-normalized in
@@ -2455,17 +2494,40 @@ def transcript_contents(transcript: Path) -> list[str]:
     main transcript is checked: one subagent file with nothing in it must not
     fail the session.
 
-    T3 records each child run as a `subagent` note (`t3code-transcript.py`).
-    A child is a T3 thread of its own and is not in this file, so its ids are
-    returned to be named as not read, never counted as covered."""
+    T3 records each child run as a `subagent` note (`t3code-transcript.py`),
+    and native parent transcripts record spawned children in `delegate_task`
+    tool results. A child is a T3 thread of its own and is not in this file, so
+    its ids are returned to be named as not read, never counted as covered."""
     seen = recognized = 0
     child_threads: list[str] = []
+    delegate_ids: set[str] = set()
     for event in iter_events(transcript):
         seen += 1
         # Every reader here takes its text from `message`; a native rollout
         # (`payload`) or an unknown format carries none.
-        if isinstance(event.get("message"), dict):
+        message = event.get("message")
+        if isinstance(message, dict):
             recognized += 1
+            content = message.get("content")
+            if isinstance(content, list):
+                for block in content:
+                    if not isinstance(block, dict):
+                        continue
+                    btype = block.get("type")
+                    if btype == "tool_use":
+                        tool_id = block.get("id")
+                        if (
+                            isinstance(tool_id, str)
+                            and tool_id
+                            and _is_delegate_tool_use(block)
+                        ):
+                            delegate_ids.add(tool_id)
+                    elif btype == "tool_result":
+                        tool_use_id = block.get("tool_use_id")
+                        if isinstance(tool_use_id, str) and tool_use_id in delegate_ids:
+                            for child_id in _delegate_child_ids(block):
+                                if child_id not in child_threads:
+                                    child_threads.append(child_id)
         child = event.get("retro_child")
         if event.get("subtype") == "subagent" and isinstance(child, dict):
             child_id = child.get("child_thread_id")

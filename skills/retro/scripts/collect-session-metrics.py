@@ -22,9 +22,14 @@ import copy
 import hashlib
 import json
 import math
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+
+# The tests or siblings may load this script by path without scripts/ on sys.path.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from sibling_loader import load_sibling
 
 COUNTS = (
     "input_tokens",
@@ -210,11 +215,12 @@ def collect(
         if len(embedded) != 1:
             raise ValueError("multiple embedded metrics summaries; scope unresolved")
         return _embedded_summary(embedded[0])
-    from sibling_loader import load_sibling
-
     antigravity = load_sibling(__file__, "antigravity-transcript.py")
     if antigravity.is_antigravity_rows(rows):
         return antigravity._collect_metrics(rows, source_path)
+    t3code = load_sibling(__file__, "t3code-transcript.py")
+    if t3code.is_t3_rows(rows):
+        return t3code._collect_metrics(rows)
     stamps = [
         stamp for row in rows if (stamp := _time(row.get("timestamp"))) is not None
     ]

@@ -784,6 +784,7 @@ RUNTIME_ALIASES = {"t3code": "t3"}
 
 def infer_host(events: list[dict[str, Any]]) -> str | None:
     """Infer the source host from embedded adapter retro_metrics provenance."""
+    found: set[str] = set()
     for ev in events:
         if not isinstance(ev, dict):
             continue
@@ -798,8 +799,13 @@ def infer_host(events: list[dict[str, Any]]) -> str | None:
             continue
         normalized = runtime.strip().lower()
         mapped = RUNTIME_ALIASES.get(normalized, normalized)
-        return mapped if mapped in HOSTS else None
-    return None
+        if mapped in HOSTS:
+            found.add(mapped)
+    if not found:
+        return None
+    if len(found) == 1:
+        return next(iter(found))
+    return "t3"
 
 
 def _cursor_patch_files(text: str) -> list[str]:

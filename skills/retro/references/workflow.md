@@ -469,7 +469,12 @@ still supported), running the non-Claude set of
 records no Claude tool vocabulary, and the report names the skipped signals. A
 Claude Code thread inside T3 also has its native JSONL: read it
 too when a finding needs a signal the gated set leaves out, and name both
-sources. `--transcript-file` also accepts a JSONL
+sources. In multi-provider threads, spawning agents from different providers
+keeps each provider's native log separate while T3 records uniform turn items
+and child threads (`--children`); even when reading a native Antigravity,
+Claude, or Codex parent transcript directly, `delegate_task` child threads
+surface in `child_threads_not_read`, and a combined multi-runtime normalized
+transcript infers `host: "t3"` so Claude-only signals stay gated. `--transcript-file` also accepts a JSONL
 export of turn items. Running items carry no result and are not counted as
 calls, and a provider that computes an argument inside a script may record no
 input for it.
