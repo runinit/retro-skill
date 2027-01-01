@@ -534,9 +534,31 @@ class HostGatingTest(unittest.TestCase):
         self.assertNotIn("signals_skipped", report)
 
     def test_no_host_keeps_every_signal(self) -> None:
-        report = detect(self.lines)
-        self.assertNotIn("host", report)
-        self.assertNotIn("signals_skipped", report)
+        t3_report = detect(self.lines)
+        self.assertEqual(t3_report["host"], "t3")
+        self.assertEqual(
+            t3_report["signals_skipped"], list(registry.CLAUDE_ONLY_SIGNALS)
+        )
+
+        claude_lines = [
+            json.dumps(
+                {
+                    "type": "user",
+                    "message": {
+                        "role": "user",
+                        "content": [{"type": "text", "text": "hi"}],
+                    },
+                }
+            )
+        ]
+        claude_report = detect(claude_lines)
+        self.assertNotIn("host", claude_report)
+        self.assertNotIn("signals_skipped", claude_report)
+
+        override_report = detect(self.lines, "--host", "claude")
+        self.assertEqual(override_report["host"], "claude")
+        self.assertNotIn("signals_skipped", override_report)
+        self.assertIn("A5", override_report["signals_run"])
 
 
 if __name__ == "__main__":

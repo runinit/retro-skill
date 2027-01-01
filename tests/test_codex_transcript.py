@@ -1101,5 +1101,162 @@ class CommandLineTest(unittest.TestCase):
         self.assertIn(b"nested too deeply", result.stderr)
 
 
+class DirectAutoNormalizeTest(unittest.TestCase):
+    """detect-mechanical.py normalizes native Codex rollouts and infers host."""
+
+    def _detect_file(self, path: Path, *extra: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [
+                sys.executable,
+                str(DETECTOR),
+                "--transcript-file",
+                str(path),
+                "--output-format",
+                "json",
+                *extra,
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def _claude_only_signals(self) -> list[str]:
+        spec = importlib.util.spec_from_file_location(
+            "host_registry",
+            ROOT / "skills" / "retro" / "scripts" / "host_registry.py",
+        )
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return list(module.CLAUDE_ONLY_SIGNALS)
+
+    def test_is_codex_rows_specificity(self) -> None:
+        self.assertTrue(adapter.is_codex_rows(fixture("rollout-0.101.0.jsonl")))
+        self.assertTrue(
+            adapter.is_codex_rows([{"type": "session_meta", "payload": {"id": "s"}}])
+        )
+        claude = {"type": "user", "message": {"role": "user", "content": "hi"}}
+        self.assertFalse(
+            adapter.is_codex_rows([claude, *fixture("rollout-0.101.0.jsonl")])
+        )
+        self.assertFalse(adapter.is_codex_rows([]))
+        self.assertFalse(adapter.is_codex_rows([{"type": "unknown", "payload": {}}]))
+
+    def test_normalize_events_sets_codex_runtime_without_session_meta(self) -> None:
+        rows = [
+            r
+            for r in fixture("rollout-0.101.0.jsonl")
+            if r.get("type") != "session_meta"
+        ]
+        events = adapter.normalize_events(rows)
+        self.assertEqual(events[0]["retro_metrics"]["provenance"]["runtime"], "codex")
+
+    def test_detect_mechanical_reads_codex_rollout_directly_and_gates_host(
+        self,
+    ) -> None:
+        proc = self._detect_file(FIXTURES / "rollout-0.101.0.jsonl")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        report = json.loads(proc.stdout)
+        self.assertEqual(report["coverage"]["status"], "supported")
+        self.assertEqual(report["host"], "codex")
+        self.assertEqual(report["signals_skipped"], self._claude_only_signals())
+        self.assertEqual(report["tool_uses"], 2)
+
+    def test_detect_mechanical_skips_bogus_a11_on_codex_file_reads(self) -> None:
+        rows = [
+            message("user", "Inspect files"),
+            row(
+                {
+                    "type": "function_call",
+                    "name": "exec_command",
+                    "call_id": "c1",
+                    "arguments": json.dumps({"cmd": "cat src/app.py"}),
+                }
+            ),
+            row(
+                {
+                    "type": "function_call_output",
+                    "call_id": "c1",
+                    "output": "Process exited with code 0\nOutput:\nprint(1)\n",
+                }
+            ),
+            row(
+                {
+                    "type": "function_call",
+                    "name": "exec_command",
+                    "call_id": "c2",
+                    "arguments": json.dumps({"cmd": "sed -n '1,5p' data.json"}),
+                }
+            ),
+            row(
+                {
+                    "type": "function_call_output",
+                    "call_id": "c2",
+                    "output": "Process exited with code 0\nOutput:\n{}\n",
+                }
+            ),
+            row(
+                {
+                    "type": "function_call",
+                    "name": "exec_command",
+                    "call_id": "c3",
+                    "arguments": json.dumps({"cmd": "head src/app.py"}),
+                }
+            ),
+            row(
+                {
+                    "type": "function_call_output",
+                    "call_id": "c3",
+                    "output": "Process exited with code 0\nOutput:\nprint(1)\n",
+                }
+            ),
+            row(
+                {
+                    "type": "function_call",
+                    "name": "exec_command",
+                    "call_id": "c4",
+                    "arguments": json.dumps({"cmd": "tail src/app.py"}),
+                }
+            ),
+            row(
+                {
+                    "type": "function_call_output",
+                    "call_id": "c4",
+                    "output": "Process exited with code 0\nOutput:\nprint(1)\n",
+                }
+            ),
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            rollout = Path(directory) / "rollout.jsonl"
+            rollout.write_text(
+                "\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8"
+            )
+            proc = self._detect_file(rollout)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        report = json.loads(proc.stdout)
+        self.assertEqual(report["host"], "codex")
+        self.assertIn("A11", report["signals_skipped"])
+        self.assertNotIn("A11", [f["signal"] for f in report["findings"]])
+
+    def test_detect_mechanical_refuses_subagent_rollout(self) -> None:
+        rows = fixture("rollout-0.101.0.jsonl")
+        meta = rows[0]["payload"]
+        rows[0] = {
+            **rows[0],
+            "payload": {**meta, "source": {"subagent": {"other": "guardian"}}},
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            rollout = Path(directory) / "subagent.jsonl"
+            rollout.write_text(
+                "\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8"
+            )
+            proc = self._detect_file(rollout)
+        self.assertEqual(proc.returncode, 2)
+        report = json.loads(proc.stdout)
+        self.assertEqual(report["coverage"]["status"], "unsupported")
+        self.assertIn("codex-transcript.py:", report["coverage"]["reason"])
+        self.assertIn("codex-transcript.py:", proc.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

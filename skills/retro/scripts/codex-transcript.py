@@ -718,7 +718,28 @@ def _close_wrapper(
     return len(wrapper["events"]), wrapper["computed"]
 
 
-def render(rows: list[dict[str, Any]], token: str | None = None) -> list[str]:
+def is_codex_rows(rows: list[dict[str, Any]]) -> bool:
+    """True when rows come from a native Codex rollout rather than Claude."""
+    has_codex = False
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        kind = row.get("type")
+        if kind in ("user", "assistant"):
+            return False
+        if kind in ("response_item", "session_meta") and isinstance(
+            row.get("payload"), dict
+        ):
+            has_codex = True
+    return has_codex
+
+
+def normalize_events(
+    rows: list[dict[str, Any]],
+    source_path: Path | None = None,
+    token: str | None = None,
+) -> list[dict[str, Any]]:
+    """Convert Codex rollout rows into Claude-shaped event dicts."""
     # A line that is valid JSON but no object is no Codex record.
     rows = [row for row in rows if isinstance(row, dict)]
     events: list[dict[str, Any]] = []
@@ -854,7 +875,15 @@ def render(rows: list[dict[str, Any]], token: str | None = None) -> list[str]:
     # Preserve the source's observed time/usage/model provenance without adding
     # a synthetic user turn or counting metadata as a tool call. The raw host
     # summary also survives context-losing conversion for later outcome review.
-    events[0]["retro_metrics"] = _metrics.collect(rows)
+    metrics = _metrics.collect(rows)
+    if metrics["provenance"].get("runtime") is None:
+        metrics["provenance"]["runtime"] = "codex"
+    events[0]["retro_metrics"] = metrics
+    return events
+
+
+def render(rows: list[dict[str, Any]], token: str | None = None) -> list[str]:
+    events = normalize_events(rows, token=token)
     return [json.dumps(event, ensure_ascii=False) for event in events]
 
 

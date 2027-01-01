@@ -684,13 +684,59 @@ class TestUnsupportedTranscriptCoverage(unittest.TestCase):
     ]
 
     def test_native_codex_rollout_fails_explicitly_instead_of_reporting_clean(self):
+        """Native valid Codex rollouts now auto-normalize and gate by host."""
+        spec = importlib.util.spec_from_file_location(
+            "host_registry",
+            SCRIPT.parent / "host_registry.py",
+        )
+        assert spec is not None and spec.loader is not None
+        registry = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(registry)
+
         proc = _run_cli([json.dumps(row) for row in self.CODEX_ROWS])
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        report = json.loads(proc.stdout)
+        self.assertEqual(report["coverage"]["status"], "supported")
+        self.assertEqual(report["host"], "codex")
+        self.assertEqual(report["signals_skipped"], list(registry.CLAUDE_ONLY_SIGNALS))
+
+    def test_subagent_codex_rollout_exits_2_unsupported(self):
+        rows = [
+            {
+                "type": "session_meta",
+                "payload": {
+                    "id": "sub-1",
+                    "source": {"subagent": {"other": "guardian"}},
+                },
+            },
+            *self.CODEX_ROWS[1:],
+        ]
+        proc = _run_cli([json.dumps(row) for row in rows])
         self.assertEqual(proc.returncode, 2)
         report = json.loads(proc.stdout)
         self.assertEqual(report["coverage"]["status"], "unsupported")
         self.assertIsNone(report["findings_total"])
-        self.assertIn("Codex", proc.stderr)
-        self.assertIn("adapter", proc.stderr)
+        self.assertIn("codex-transcript.py:", proc.stderr)
+
+    def test_unrenderable_codex_rollout_exits_2_unsupported(self):
+        rows = [
+            self.CODEX_ROWS[0],
+            self.CODEX_ROWS[1],
+            {
+                "type": "response_item",
+                "payload": {
+                    "type": "custom_tool_call",
+                    "name": "exec",
+                    "input": "await tools.exec_command({cmd: buildCommand()});",
+                },
+            },
+        ]
+        proc = _run_cli([json.dumps(row) for row in rows])
+        self.assertEqual(proc.returncode, 2)
+        report = json.loads(proc.stdout)
+        self.assertEqual(report["coverage"]["status"], "unsupported")
+        self.assertIsNone(report["findings_total"])
+        self.assertIn("codex-transcript.py:", proc.stderr)
 
     def test_one_supported_message_does_not_hide_native_codex_records(self):
         proc = _run_cli([self.HI, *(json.dumps(row) for row in self.CODEX_ROWS)])

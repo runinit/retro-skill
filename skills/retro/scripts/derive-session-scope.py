@@ -465,9 +465,11 @@ def iter_events(path: Path):
             raw_events.append(event)
     antigravity = _load_sibling("antigravity-transcript.py")
     t3code = _load_sibling("t3code-transcript.py")
+    codex = _load_sibling("codex-transcript.py")
     for name, recognises, adapter in (
         ("antigravity-transcript.py", antigravity.is_antigravity_rows, antigravity),
         ("t3code-transcript.py", t3code.is_t3_rows, t3code),
+        ("codex-transcript.py", codex.is_codex_rows, codex),
     ):
         if not recognises(raw_events):
             continue
@@ -2327,7 +2329,11 @@ def _antigravity_subagent_transcripts(session: Path) -> list[Path]:
                             ):
                                 full_by_step[frow["step_index"]] = frow
                 step_idx = row.get("step_index")
-                if full_by_step and isinstance(step_idx, int) and step_idx in full_by_step:
+                if (
+                    full_by_step
+                    and isinstance(step_idx, int)
+                    and step_idx in full_by_step
+                ):
                     content = full_by_step[step_idx].get("content")
             text = content if isinstance(content, str) else json.dumps(content or "")
             if not is_spawn_result and not (
@@ -2441,11 +2447,13 @@ def transcript_contents(transcript: Path) -> list[str]:
     """The child threads a converted T3 transcript names, after checking that
     the file is a transcript at all.
 
-    A file with events but no message envelope - a native Codex rollout, a
-    format no adapter knows - holds no scope; reading it as an
-    empty one would report a session that touched nothing, so it is refused
-    (`ValueError`). An empty file is an empty session. Only the main transcript
-    is checked: one subagent file with nothing in it must not fail the session.
+    Native Antigravity, T3, and Codex rollouts are auto-normalized in
+    `iter_events` (and refused if the adapter refuses them). A file with events
+    but no message envelope - a format no adapter knows - holds no scope;
+    reading it as an empty one would report a session that touched nothing, so
+    it is refused (`ValueError`). An empty file is an empty session. Only the
+    main transcript is checked: one subagent file with nothing in it must not
+    fail the session.
 
     T3 records each child run as a `subagent` note (`t3code-transcript.py`).
     A child is a T3 thread of its own and is not in this file, so its ids are

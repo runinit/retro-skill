@@ -20,7 +20,8 @@ Usage:
     uv run detect-mechanical.py --transcript-file <path> --scan-since <ISO time>
 
 --host gates the signals that need Claude Code's own recording
-(host_registry.py); --signals wins over it.
+(host_registry.py); when omitted, it is inferred from embedded adapter
+retro_metrics provenance if present. --signals wins over both.
 
 Signals implemented (Schicht A — full catalog):
     A1  Tool errors
@@ -388,10 +389,15 @@ def load_jsonl(path: Path) -> list[dict[str, Any]]:
             if _is_request_log(ev):
                 ev = {}
             events.append(fill_nested_result(ev))
-    antigravity, t3code = _antigravity_adapter(), _t3code_adapter()
+    antigravity, t3code, codex = (
+        _antigravity_adapter(),
+        _t3code_adapter(),
+        _codex_adapter(),
+    )
     for name, recognises, adapter in (
         ("antigravity-transcript.py", antigravity.is_antigravity_rows, antigravity),
         ("t3code-transcript.py", t3code.is_t3_rows, t3code),
+        ("codex-transcript.py", codex.is_codex_rows, codex),
     ):
         if not recognises(events):
             continue
@@ -765,6 +771,35 @@ def _opencode_adapter():
 def _t3code_adapter():
     """t3code-transcript.py, loaded once for T3 Code activity rows."""
     return _load_sibling("t3code-transcript.py")
+
+
+@functools.cache
+def _codex_adapter():
+    """codex-transcript.py, loaded once for native Codex rollout rows."""
+    return _load_sibling("codex-transcript.py")
+
+
+RUNTIME_ALIASES = {"t3code": "t3"}
+
+
+def infer_host(events: list[dict[str, Any]]) -> str | None:
+    """Infer the source host from embedded adapter retro_metrics provenance."""
+    for ev in events:
+        if not isinstance(ev, dict):
+            continue
+        metrics = ev.get("retro_metrics")
+        if not isinstance(metrics, dict):
+            continue
+        provenance = metrics.get("provenance")
+        if not isinstance(provenance, dict):
+            continue
+        runtime = provenance.get("runtime")
+        if not isinstance(runtime, str):
+            continue
+        normalized = runtime.strip().lower()
+        mapped = RUNTIME_ALIASES.get(normalized, normalized)
+        return mapped if mapped in HOSTS else None
+    return None
 
 
 def _cursor_patch_files(text: str) -> list[str]:
@@ -2930,8 +2965,9 @@ def main() -> int:
         "--host",
         choices=HOSTS,
         help="Source host of the transcript. Gates the signals that need Claude "
-        "Code's own recording (host_registry.py); unset runs every signal. "
-        "--signals wins over it.",
+        "Code's own recording (host_registry.py); when omitted, inferred from "
+        "embedded adapter retro_metrics provenance if present, else runs every "
+        "signal. --signals wins over it.",
     )
     parser.add_argument(
         "--signals",
@@ -2988,6 +3024,7 @@ def main() -> int:
             print(f"Transcript: {args.transcript_file}")
             print(f"Analysis not run: {coverage['reason']}")
         return 2
+    effective_host = args.host if args.host is not None else infer_host(events)
     since_event = None
     if args.since_command:
         if not COMMAND_NAME.fullmatch(args.since_command):
@@ -3037,9 +3074,9 @@ def main() -> int:
     if args.signals is not None:
         selected = {s.strip() for s in args.signals.split(",") if s.strip()}
     else:
-        selected = set(signals_for(args.host, tuple(SIGNAL_FUNCS)))
+        selected = set(signals_for(effective_host, tuple(SIGNAL_FUNCS)))
     skipped = (
-        skipped_for(args.host, tuple(SIGNAL_FUNCS)) if args.signals is None else ()
+        skipped_for(effective_host, tuple(SIGNAL_FUNCS)) if args.signals is None else ()
     )
     findings = []
     for sid, func in SIGNAL_FUNCS.items():
@@ -3111,8 +3148,8 @@ def main() -> int:
         "findings_total": len(findings),
         "findings": findings,
     }
-    if args.host is not None:
-        summary["host"] = args.host
+    if effective_host is not None:
+        summary["host"] = effective_host
         summary["signals_run"] = sorted(selected)
     if skipped:
         summary["signals_skipped"] = list(skipped)
@@ -3130,8 +3167,8 @@ def main() -> int:
             f"Events: {summary['events_total']}  User msgs: {summary['user_messages']}  Tool uses: {summary['tool_uses']}"
         )
         print(f"Input format: {coverage['status']}")
-        if args.host is not None:
-            print(f"Host: {args.host}")
+        if effective_host is not None:
+            print(f"Host: {effective_host}")
         if skipped:
             print(f"Signals skipped (no host evidence): {','.join(skipped)}")
         if events_before is not None:

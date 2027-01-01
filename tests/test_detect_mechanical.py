@@ -1850,3 +1850,75 @@ class TestMechanizableWaste(unittest.TestCase):
             detect.command_shapes('echo "$(git log -1)" | gh pr comment 1'),
             ["git log", "gh pr comment"],
         )
+
+
+class TestInferredHostGating(unittest.TestCase):
+    """Inferred host from events[0].retro_metrics survives window blanking."""
+
+    def _run_cli(self, events: list[dict], *extra: str) -> dict:
+        import subprocess
+        import sys
+
+        path = write_jsonl(events)
+        try:
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(Path(detect.__file__)),
+                    "--transcript-file",
+                    str(path),
+                    "--output-format",
+                    "json",
+                    *extra,
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        finally:
+            path.unlink(missing_ok=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return json.loads(proc.stdout)
+
+    def _events(self) -> list[dict]:
+        first = {
+            **user_msg("Initial task"),
+            "timestamp": "2026-10-01T10:00:00Z",
+            "retro_metrics": {
+                "schema_version": 1,
+                "provenance": {"runtime": "codex", "session_id": "s1"},
+            },
+        }
+        retro_start = {
+            **user_msg("/retro"),
+            "timestamp": "2026-10-01T11:00:00Z",
+        }
+        pair = tool_use_pair(
+            "t1", "Bash", {"command": "cat src/app.py"}, "print(1)\n", False
+        )
+        pair[0]["timestamp"] = "2026-10-01T11:00:05Z"
+        pair[1]["timestamp"] = "2026-10-01T11:00:06Z"
+        return [first, retro_start, *pair]
+
+    def test_inferred_host_survives_since_command_blanking(self):
+        report = self._run_cli(self._events(), "--since-command", "retro")
+        self.assertEqual(report["host"], "codex")
+        self.assertIn("A11", report["signals_skipped"])
+        self.assertNotIn("A11", [f["signal"] for f in report["findings"]])
+
+    def test_inferred_host_survives_scan_since_blanking(self):
+        report = self._run_cli(self._events(), "--scan-since", "2026-10-01T10:30:00Z")
+        self.assertEqual(report["host"], "codex")
+        self.assertIn("A11", report["signals_skipped"])
+        self.assertNotIn("A11", [f["signal"] for f in report["findings"]])
+
+    def test_explicit_host_claude_overrides_inferred_host(self):
+        report = self._run_cli(self._events(), "--host", "claude")
+        self.assertEqual(report["host"], "claude")
+        self.assertNotIn("signals_skipped", report)
+        self.assertIn("A11", [f["signal"] for f in report["findings"]])
+
+    def test_explicit_signals_override_inferred_host(self):
+        report = self._run_cli(self._events(), "--signals", "A1")
+        self.assertEqual(report["signals_run"], ["A1"])
+        self.assertNotIn("signals_skipped", report)

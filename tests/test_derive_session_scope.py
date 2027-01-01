@@ -455,23 +455,109 @@ class MalformedTranscriptTest(unittest.TestCase):
 class UnrecognisedFormatTest(unittest.TestCase):
     """A file of events with no message envelope is no empty session."""
 
-    def run_scope(self, text: str) -> subprocess.CompletedProcess:
+    def run_scope(self, text: str, *extra: str) -> subprocess.CompletedProcess:
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "s.jsonl"
             path.write_text(text, encoding="utf-8")
             return subprocess.run(
-                [sys.executable, str(SCRIPT), "--transcript-file", str(path)],
+                [sys.executable, str(SCRIPT), "--transcript-file", str(path), *extra],
                 capture_output=True,
                 text=True,
                 check=False,
             )
 
-    def test_a_native_codex_rollout_is_refused(self) -> None:
-        row = {"type": "response_item", "payload": {"type": "message"}}
+    def test_an_unknown_format_is_refused(self) -> None:
+        row = {"type": "unknown", "foo": "bar"}
         out = self.run_scope(json.dumps(row) + "\n")
         self.assertEqual(out.returncode, 2)
         self.assertIn("no message envelope", out.stderr)
         self.assertNotIn("Complete where the transcripts are", out.stdout)
+
+    def test_an_empty_codex_rollout_is_refused(self) -> None:
+        row = {"type": "response_item", "payload": {"type": "message"}}
+        out = self.run_scope(json.dumps(row) + "\n")
+        self.assertEqual(out.returncode, 2)
+        self.assertIn("codex-transcript.py refused", out.stderr)
+        self.assertNotIn("Complete where the transcripts are", out.stdout)
+
+    def test_a_subagent_codex_rollout_is_refused(self) -> None:
+        rows = [
+            {
+                "type": "session_meta",
+                "payload": {
+                    "id": "sub-1",
+                    "source": {"subagent": {"other": "guardian"}},
+                },
+            },
+            {
+                "type": "response_item",
+                "payload": {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "check"}],
+                },
+            },
+        ]
+        out = self.run_scope("\n".join(json.dumps(r) for r in rows) + "\n")
+        self.assertEqual(out.returncode, 2)
+        self.assertIn("codex-transcript.py refused", out.stderr)
+
+    def test_a_valid_native_codex_rollout_extracts_scope(self) -> None:
+        repo = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, repo, True)
+        _git("init", "-q", str(repo))
+        rows = [
+            {
+                "timestamp": "2026-02-20T12:31:52.583Z",
+                "type": "session_meta",
+                "payload": {"id": "codex-1", "cwd": str(repo)},
+            },
+            {
+                "timestamp": "2026-02-20T12:31:53.000Z",
+                "type": "response_item",
+                "payload": {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "Open the PR"}],
+                },
+            },
+            {
+                "timestamp": "2026-02-20T12:31:54.000Z",
+                "type": "response_item",
+                "payload": {
+                    "type": "function_call",
+                    "name": "exec_command",
+                    "call_id": "call-1",
+                    "arguments": json.dumps(
+                        {"cmd": f"git -C {repo} status && gh pr create --title test"}
+                    ),
+                },
+            },
+            {
+                "timestamp": "2026-02-20T12:31:55.000Z",
+                "type": "response_item",
+                "payload": {
+                    "type": "function_call_output",
+                    "call_id": "call-1",
+                    "output": (
+                        "Process exited with code 0\nOutput:\n"
+                        "https://github.com/org/repo/pull/99\n"
+                    ),
+                },
+            },
+        ]
+        out = self.run_scope(
+            "\n".join(json.dumps(r) for r in rows) + "\n", "--output-format", "json"
+        )
+        self.assertEqual(out.returncode, 0, out.stderr)
+        scope = json.loads(out.stdout)
+        self.assertEqual(scope["commands_scanned"], 1)
+        self.assertEqual(scope["days"], ["2026-02-20"])
+        self.assertIn(str(repo.resolve()), scope["repositories"])
+        self.assertIn(
+            "https://github.com/org/repo/pull/99",
+            {a["url"] for a in scope["artefacts"]},
+        )
 
     def test_an_empty_file_is_an_empty_session(self) -> None:
         self.assertEqual(self.run_scope("").returncode, 0)

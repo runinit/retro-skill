@@ -83,14 +83,28 @@ database cannot corrupt a session that is still being written.
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import os
 import re
 import sqlite3
 import sys
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 from urllib.parse import quote
+
+# The tests or siblings may load this script by path without scripts/ on sys.path.
+_SCRIPTS_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_DIR)
+from sibling_loader import load_sibling
+
+
+@functools.cache
+def _metrics():
+    return load_sibling(__file__, "collect-session-metrics.py")
+
 
 DEFAULT_DB = "~/.local/share/opencode/opencode.db"
 #: A block of a very large tool output is worth keeping for the friction signals
@@ -249,8 +263,65 @@ def render(conn: sqlite3.Connection, session_id: str) -> list[str]:
     if schema is None:
         raise SystemExit(f"opencode-transcript: no messages for session {session_id!r}")
     if schema == "v2":
-        return _render_v2(conn, session_id)
-    return _render_legacy(conn, session_id)
+        lines = _render_v2(conn, session_id)
+    else:
+        lines = _render_legacy(conn, session_id)
+    if lines:
+        metrics = _metrics()
+        parsed = [json.loads(line) for line in lines]
+        stamps = [
+            stamp
+            for event in parsed
+            if (stamp := metrics._time(event.get("timestamp"))) is not None
+        ]
+        start, end = (min(stamps), max(stamps)) if stamps else (None, None)
+        first = parsed[0]
+        first["retro_metrics"] = {
+            "schema_version": 1,
+            "timing": {
+                "observed_start": start.isoformat() if start else None,
+                "observed_end": end.isoformat() if end else None,
+                "observed_span_seconds": (
+                    (end - start).total_seconds() if start and end else None
+                ),
+                "active_seconds": None,
+                "human_wait_seconds": None,
+                "time_to_accepted_result_seconds": None,
+            },
+            "usage": metrics._unknown("opencode adapter does not extract usage"),
+            "cost": None,
+            "quality": None,
+            "provenance": {
+                "runtime": "opencode",
+                "runtime_version": None,
+                "session_id": session_id,
+                "execution": {
+                    "reported_models": [],
+                    "exact_model_version": None,
+                },
+                "retro_reviewer": None,
+                "eval_executor": None,
+                "eval_judge": None,
+                "loaded_skills": None,
+                "tool_environment": None,
+                "eval_version": None,
+            },
+            "coverage": {
+                "records_read": len(lines),
+                "complete_session": None,
+                "stages": {
+                    "task": None,
+                    "retro": None,
+                    "implementation": None,
+                    "verification": None,
+                    "delegation": None,
+                    "maintenance": None,
+                    "human_rework": None,
+                },
+            },
+        }
+        lines[0] = json.dumps(first, ensure_ascii=False)
+    return lines
 
 
 def _iso_timestamp(value: Any) -> Any:

@@ -1212,5 +1212,57 @@ class TimestampTest(unittest.TestCase):
             self.assertEqual(scope.collect(path)["days"], ["2025-09-25"])
 
 
+class EmbeddedMetricsAndHostGatingTest(unittest.TestCase):
+    """Rendered opencode transcripts carry schema-v1 provenance for metrics and gating."""
+
+    def setUp(self) -> None:
+        self.metrics = _load("collect_session_metrics", "collect-session-metrics.py")
+        self.registry = _load("host_registry", "host_registry.py")
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+
+    def _assert_metrics_and_gating(self, lines: list[str], session_id: str) -> None:
+        events = [json.loads(line) for line in lines]
+        embedded = events[0]["retro_metrics"]
+        self.assertEqual(embedded["provenance"]["runtime"], "opencode")
+        self.assertEqual(embedded["provenance"]["session_id"], session_id)
+        self.assertEqual(self.metrics.collect(events), embedded)
+
+        out = self.dir / f"{session_id}.jsonl"
+        out.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(Path(detector.__file__)),
+                "--transcript-file",
+                str(out),
+                "--output-format",
+                "json",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        report = json.loads(proc.stdout)
+        self.assertEqual(report["host"], "opencode")
+        self.assertEqual(
+            report["signals_skipped"], list(self.registry.CLAUDE_ONLY_SIGNALS)
+        )
+
+    def test_legacy_render_embeds_metrics_and_infers_opencode_host(self) -> None:
+        db = str(self.dir / "legacy.db")
+        _database(db)
+        lines = adapter.render(adapter._connect(db), "s1")
+        self._assert_metrics_and_gating(lines, "s1")
+
+    def test_v2_render_embeds_metrics_and_infers_opencode_host(self) -> None:
+        db = str(self.dir / "v2.db")
+        _v2_database(db)
+        lines = adapter.render(adapter._connect(db), "ses_v2")
+        self._assert_metrics_and_gating(lines, "ses_v2")
+
+
 if __name__ == "__main__":
     unittest.main()
