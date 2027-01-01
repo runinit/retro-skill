@@ -74,6 +74,7 @@ from typing import Any
 
 # The tests or siblings may load this script by path without scripts/ on sys.path.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from retro_common import normalize_flag_values
 from sibling_loader import load_sibling
 
 _masking = load_sibling(__file__, "mask-secrets.py")
@@ -1052,7 +1053,7 @@ def main() -> int:
         "selects the inline unit to drain",
     )
 
-    args = parser.parse_args()
+    args = parser.parse_args(normalize_flag_values(sys.argv[1:], ("--project",)))
     if args.command == "drain":
         return cmd_drain(args)
     return cmd_scan(args)

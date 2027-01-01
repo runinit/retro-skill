@@ -253,8 +253,10 @@ A1_BENIGN = re.compile(
     re.IGNORECASE,
 )
 # Tools whose successful output is file or search content, not diagnostics.
-# Source code can legitimately contain `error:` lines; real failures set `is_error=True`.
-A1_CONTENT_INSPECTION_TOOLS = frozenset({"Read", "Glob", "Grep"})
+# Source code can legitimately contain `error:` or `deprecated` lines; real
+# failures set `is_error=True`.
+CONTENT_INSPECTION_TOOLS = frozenset({"Read", "Glob", "Grep"})
+A1_CONTENT_INSPECTION_TOOLS = CONTENT_INSPECTION_TOOLS
 LARGE_TOOL_RESULT_BYTES = 5000
 DEFAULT_RETRY_WINDOW = 5  # turns
 DEFAULT_SEQ_NGRAM = 3
@@ -1339,6 +1341,8 @@ def signal_tool_errors(tool_uses) -> list[dict]:
 
 #: Tools whose `description` is the agent's label for the call, not an argument.
 _LABELLED_TOOLS = {"Agent", "Bash", "Monitor", CODE_MODE_TOOL}
+#: Blocking reactive wait primitives called once per waking worker, not retries.
+_REACTIVE_WAIT_TOOLS = frozenset({"swarm_wait"})
 
 
 def _retry_key(name: str, inp: dict) -> str | None:
@@ -1347,9 +1351,9 @@ def _retry_key(name: str, inp: dict) -> str | None:
     The `description` of a Bash, REPL, Monitor or Agent call is a label, so
     two runs of one command with different labels are the same call. A REPL
     record without input is the error of a failed script
-    (CODE_MODE_ERROR_PREFIX): no call.
+    (CODE_MODE_ERROR_PREFIX): no call. Reactive wait primitives are excluded.
     """
-    if name == CODE_MODE_TOOL and not inp:
+    if name in _REACTIVE_WAIT_TOOLS or (name == CODE_MODE_TOOL and not inp):
         return None
     labelled = name in _LABELLED_TOOLS
     args = {k: v for k, v in inp.items() if not (labelled and k == "description")}
@@ -1877,6 +1881,8 @@ def signal_bot_attribution(tool_uses) -> list[dict]:
 def signal_outdated_tool(tool_uses) -> list[dict]:
     out = []
     for i, name, inp, result, is_error in tool_uses:
+        if name in CONTENT_INSPECTION_TOOLS:
+            continue
         if OUTDATED_TOOL.search(result[:1000]):
             out.append(
                 {

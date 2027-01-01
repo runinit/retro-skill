@@ -14,7 +14,7 @@ import shutil
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
@@ -1380,6 +1380,42 @@ class InlineMemoryDrainTest(unittest.TestCase):
         self.assertEqual(res["rc"], 0, res["stderr"])
         self.assertFalse(note.is_file())
         self.assertNotIn("feedback_x.md", self.index.read_text(encoding="utf-8"))
+
+    def test_project_flag_accepts_leading_hyphen_slug_without_equals(self):
+        slug = "-home-chris-01-Projects-retro-skill"
+        mem = self.root / slug / "memory"
+        mem.mkdir(parents=True)
+        (mem / "note.md").write_text("# Note\n", encoding="utf-8")
+        buf = io.StringIO()
+        with (
+            mock.patch.object(
+                sys,
+                "argv",
+                [
+                    "scan-memory-inventory.py",
+                    "--project",
+                    slug,
+                    "--memory-root",
+                    str(self.root),
+                    "--exclude-global-rules",
+                ],
+            ),
+            redirect_stdout(buf),
+        ):
+            self.assertEqual(smi.main(), 0)
+        res = json.loads(buf.getvalue())
+        self.assertEqual([s["slug"] for s in res["slugs_scanned"]], [slug])
+        err = io.StringIO()
+        with (
+            mock.patch.object(
+                sys, "argv", ["scan-memory-inventory.py", "--project", "-h"]
+            ),
+            redirect_stderr(err),
+            self.assertRaises(SystemExit) as ctx,
+        ):
+            smi.main()
+        self.assertEqual(ctx.exception.code, 2)
+        self.assertIn("expected one argument", err.getvalue())
 
 
 if __name__ == "__main__":

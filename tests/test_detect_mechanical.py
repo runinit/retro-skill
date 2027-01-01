@@ -2143,3 +2143,41 @@ class TestReadAndContentInspectionSignals(unittest.TestCase):
         self.assertEqual(len(findings), 1)
         self.assertEqual(findings[0]["path"], "/repo/a.rs")
         self.assertEqual(findings[0]["turns"], [1, 2])
+
+    def test_a16_skips_content_inspection_tools_but_keeps_bash(self):
+        for tool in ("Read", "Glob", "Grep"):
+            with self.subTest(tool=tool):
+                uses = [
+                    (
+                        1,
+                        tool,
+                        {"file_path": "/repo/doc.md"},
+                        "This flag is deprecated; use X instead.",
+                        False,
+                    )
+                ]
+                self.assertEqual(detect.signal_outdated_tool(uses), [])
+        bash_uses = [
+            (
+                2,
+                "Bash",
+                {"command": "old-tool"},
+                "Warning: old-tool is deprecated; use new-tool instead.",
+                False,
+            )
+        ]
+        self.assertEqual(len(detect.signal_outdated_tool(bash_uses)), 1)
+
+    def test_a2_excludes_reactive_wait_swarm_wait_but_keeps_read_retries(self):
+        waits = [
+            detect.ToolUse((1, "swarm_wait", {"mentions_only": True}, "", False), "m1"),
+            detect.ToolUse((2, "swarm_wait", {"mentions_only": True}, "", False), "m2"),
+            detect.ToolUse((3, "swarm_wait", {"mentions_only": True}, "", False), "m3"),
+        ]
+        self.assertEqual(detect.signal_retry_clusters(waits), [])
+        reads = [
+            detect.ToolUse((1, "Read", {"file_path": "/repo/a.py"}, "", False), "m1"),
+            detect.ToolUse((2, "Read", {"file_path": "/repo/a.py"}, "", False), "m2"),
+            detect.ToolUse((3, "Read", {"file_path": "/repo/a.py"}, "", False), "m3"),
+        ]
+        self.assertEqual(len(detect.signal_retry_clusters(reads)), 1)

@@ -61,6 +61,7 @@ from retro_common import (
     git_lines,
     is_request_log,
     is_synthetic_user_text,
+    normalize_flag_values,
     parse_iso_utc,
     result_text,
 )
@@ -1291,7 +1292,7 @@ def main() -> int:
         type=Path,
         help="C4: explicit evidence-backed adoption/application/outcome states",
     )
-    args = parser.parse_args()
+    args = parser.parse_args(normalize_flag_values(sys.argv[1:], ("--project",)))
 
     if args.learning_observations is not None:
         try:

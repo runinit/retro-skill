@@ -1172,6 +1172,53 @@ class FollowUpSessionsTest(TempDirCase):
             fu_stream["sessions_skipped"], [str(self.root / "-p" / "missing.jsonl")]
         )
 
+    def test_project_flag_accepts_leading_hyphen_slug_without_equals(self):
+        slug = "-home-chris-01-Projects-retro-skill"
+        proj = self.root / slug
+        proj.mkdir()
+        (proj / "s1.jsonl").write_text(
+            json.dumps(
+                {
+                    "type": "user",
+                    "timestamp": "2027-01-01T10:00:00Z",
+                    "message": {"role": "user", "content": "hello"},
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        buf = io.StringIO()
+        with (
+            mock.patch.object(
+                sys,
+                "argv",
+                [
+                    "scan-cross-session.py",
+                    "--projects-dir",
+                    str(self.root),
+                    "--project",
+                    slug,
+                    "--days",
+                    "3650",
+                    "--recurring-failures",
+                ],
+            ),
+            contextlib.redirect_stdout(buf),
+        ):
+            self.assertEqual(scs.main(), 0)
+        self.assertEqual(json.loads(buf.getvalue())["sessions_read"], 1)
+        err = io.StringIO()
+        with (
+            mock.patch.object(
+                sys, "argv", ["scan-cross-session.py", "--project", "--help"]
+            ),
+            contextlib.redirect_stderr(err),
+            self.assertRaises(SystemExit) as ctx,
+        ):
+            scs.main()
+        self.assertEqual(ctx.exception.code, 2)
+        self.assertIn("expected one argument", err.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

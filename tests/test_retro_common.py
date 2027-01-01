@@ -122,6 +122,41 @@ class GitHelpersTest(unittest.TestCase):
             )
             self.assertIsNone(rc.bare_project(fake / "sub", lambda _p: False))
 
+    def test_normalize_flag_values_rewrites_single_dash_only_before_double_dash(
+        self,
+    ) -> None:
+        self.assertEqual(
+            rc.normalize_flag_values(
+                [
+                    "--project",
+                    "-home-chris-01-Projects-retro-skill",
+                    "--output-format",
+                    "json",
+                ],
+                ("--project",),
+            ),
+            [
+                "--project=-home-chris-01-Projects-retro-skill",
+                "--output-format",
+                "json",
+            ],
+        )
+        # Preserve --help, -h, other flags, and arguments after `--`.
+        self.assertEqual(
+            rc.normalize_flag_values(["--project", "--help"], ("--project",)),
+            ["--project", "--help"],
+        )
+        self.assertEqual(
+            rc.normalize_flag_values(["--project", "-h"], ("--project",)),
+            ["--project", "-h"],
+        )
+        self.assertEqual(
+            rc.normalize_flag_values(
+                ["--other", "-slug", "--", "--project", "-slug"], ("--project",)
+            ),
+            ["--other", "-slug", "--", "--project", "-slug"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

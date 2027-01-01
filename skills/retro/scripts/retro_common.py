@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import os
 import subprocess
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -134,3 +134,39 @@ def bare_project(directory: Path, is_bare: Callable[[Path], bool]) -> Path | Non
         if bare.is_dir() and is_bare(bare):
             return candidate
     return None
+
+
+def normalize_flag_values(argv: Sequence[str], flags: Collection[str]) -> list[str]:
+    """Rewrite ``--flag -value`` to ``--flag=-value`` before ``argparse`` runs.
+
+    Claude project slugs begin with ``-`` (e.g. ``-home-user-repo``), which
+    ``argparse`` treats as an option flag unless joined with ``=``. Long options
+    (``--...``), ``-h``, and arguments after ``--`` are left untouched.
+    """
+    out: list[str] = []
+    i = 0
+    stop = False
+    while i < len(argv):
+        tok = argv[i]
+        if stop:
+            out.append(tok)
+            i += 1
+            continue
+        if tok == "--":
+            stop = True
+            out.append(tok)
+            i += 1
+            continue
+        if (
+            tok in flags
+            and i + 1 < len(argv)
+            and argv[i + 1].startswith("-")
+            and not argv[i + 1].startswith("--")
+            and argv[i + 1] != "-h"
+        ):
+            out.append(f"{tok}={argv[i + 1]}")
+            i += 2
+            continue
+        out.append(tok)
+        i += 1
+    return out
