@@ -55,6 +55,7 @@ Signals implemented (Schicht A — full catalog):
 from __future__ import annotations
 
 import argparse
+import bisect
 import functools
 import html
 import itertools
@@ -64,7 +65,7 @@ import shlex
 import sys
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -81,18 +82,20 @@ except ImportError:  # pragma: no cover - depends on how the script is started
 
 # The tests load this script by path, so its directory is not on sys.path there.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from retro_common import (
+    REQUEST_LOG_TYPES,  # noqa: F401
+    SYNTHETIC_USER_MARKERS,
+    is_request_log,
+    is_synthetic_user_text,
+    parse_iso_utc,
+    result_text,
+)
 from sibling_loader import AdapterRefusal, load_sibling, normalize_native_rows
 
-
-def _load_sibling(filename: str):
-    """A sibling script, loaded by path: its name is hyphenated like ours."""
-    return load_sibling(__file__, filename)
-
-
-_masking = _load_sibling("mask-secrets.py")
+_masking = load_sibling(__file__, "mask-secrets.py")
 mask, squeeze = _masking.mask, _masking.squeeze
-fill_nested_result = _load_sibling("transcript-results.py").fill_nested_result
-_hosts = _load_sibling("host_registry.py")
+fill_nested_result = load_sibling(__file__, "transcript-results.py").fill_nested_result
+_hosts = load_sibling(__file__, "host_registry.py")
 HOSTS = _hosts.HOSTS
 signals_for, skipped_for = _hosts.signals_for, _hosts.skipped_for
 
@@ -351,18 +354,10 @@ A18_MIN_OCCURRENCES = 3
 A18_BASH_PREFIX_TOKENS = 2  # e.g. "git status", "gh pr"
 
 
-#: Event types that log what the harness sent to the API, not the conversation.
-REQUEST_LOG_TYPES = frozenset({"api-request", "api-request-blob"})
-
-
 #: Stands in for the events of a file whose transcript adapter refused it.
 ADAPTER_REFUSAL = "retro-adapter-refusal"
 
-
-def _is_request_log(ev: dict) -> bool:
-    # `type` can be any JSON value; an unhashable one is simply not a log type.
-    kind = ev.get("type")
-    return isinstance(kind, str) and kind in REQUEST_LOG_TYPES
+_is_request_log = is_request_log
 
 
 def load_jsonl(path: Path) -> list[dict[str, Any]]:
@@ -445,19 +440,7 @@ def transcript_coverage(events: list[dict[str, Any]]) -> dict[str, Any]:
 COMMAND_NAME = re.compile(r"[A-Za-z0-9][\w.-]*")
 
 
-def parse_time(value: object) -> datetime | None:
-    """ISO 8601 with `Z` or an offset; without one it is UTC.
-
-    The reading of collect-review-findings.py's `--scan-since`, so one value
-    cuts both at the same event.
-    """
-    if not isinstance(value, str):
-        return None
-    try:
-        stamp = datetime.fromisoformat(value.strip())
-    except ValueError:
-        return None
-    return stamp if stamp.tzinfo else stamp.replace(tzinfo=UTC)
+parse_time = parse_iso_utc
 
 
 def blank_before(
@@ -550,30 +533,8 @@ def _message(ev: dict) -> dict:
     return msg if isinstance(msg, dict) else {}
 
 
-# Turns that carry the "user" role but were not typed by a human: harness
-# task/system notifications, scheduled-wakeup re-fired prompts (each firing
-# repeats the same /loop or continuation prompt verbatim), slash-command
-# expansions, and teammate messages. Counting them as user input floods A6
-# (user corrections) and A7 (prompt repetition) with self-inflicted noise in
-# loop-heavy sessions.
-_SYNTHETIC_USER_MARKERS = (
-    "<task-notification>",
-    "[SYSTEM NOTIFICATION",
-    "<system-reminder>",
-    "<command-message>",
-    "<teammate-message",
-    "<agent-message",
-    # Compaction-continuation banner: quotes the session's own emphatic
-    # content back as a "user" turn — 3 false A6 and 1 false A7 from three
-    # banners in one measured session. Fallback for transcripts predating the
-    # isCompactSummary flag handled in extract_user_texts.
-    "This session is being continued from a previous conversation",
-)
-
-
-def _is_synthetic_user_text(text: str) -> bool:
-    head = text.lstrip()[:400]
-    return any(marker in head for marker in _SYNTHETIC_USER_MARKERS)
+_SYNTHETIC_USER_MARKERS = SYNTHETIC_USER_MARKERS
+_is_synthetic_user_text = is_synthetic_user_text
 
 
 def bypass_permissions_from(events: Iterable[dict]) -> int | None:
@@ -747,7 +708,7 @@ CURSOR_FILE_TOOLS = ("Read", "Edit", "Write")
 @functools.cache
 def _opencode_adapter():
     """opencode-transcript.py, loaded once and only for a Cursor patch."""
-    return _load_sibling("opencode-transcript.py")
+    return load_sibling(__file__, "opencode-transcript.py")
 
 
 def infer_host(events: list[dict[str, Any]]) -> str | None:
@@ -788,13 +749,9 @@ def _cursor_fields(i: int, msg: dict, block: dict) -> _PendingUse:
     return i, name, inp, message_id
 
 
-def _result_text(result) -> str:
+def _result_text(result: Any) -> str:
     """Flatten a tool_result's content (a string or a list of blocks) to text."""
-    if isinstance(result, list):
-        result = " ".join(
-            b.get("text", "") if isinstance(b, dict) else str(b) for b in result
-        )
-    return str(result)
+    return result_text({"content": result})
 
 
 def _pair_tool_result(block: dict, pending: dict[str, _PendingUse]) -> ToolUse | None:
@@ -803,7 +760,7 @@ def _pair_tool_result(block: dict, pending: dict[str, _PendingUse]) -> ToolUse |
     if use_id not in pending:
         return None
     i_use, name, inp, message_id = pending.pop(use_id)
-    result = _result_text(block.get("content", ""))
+    result = result_text(block)
     is_error = block.get("is_error", False)
     use = ToolUse((i_use, name, inp, result, bool(is_error)), message_id)
     use.nested = block.get("nested") is True
@@ -2532,11 +2489,11 @@ def signal_skipped_verification(assistant_texts, tool_uses) -> list[dict]:
         for i, name, inp, _r, _e in tool_uses
         if name == "Bash"
     ]
+    bash_turns = [i for i, _ in bash_commands_chronological]
 
     def had_verification_before(turn: int) -> bool:
-        recent = [(i, c) for i, c in bash_commands_chronological if i < turn][
-            -A13_LOOKBACK_BASH_CMDS:
-        ]
+        idx = bisect.bisect_left(bash_turns, turn)
+        recent = bash_commands_chronological[max(0, idx - A13_LOOKBACK_BASH_CMDS) : idx]
         return any(A13_VERIFICATION_CMD.search(c) for _, c in recent)
 
     for i, text in assistant_texts:
@@ -2927,6 +2884,211 @@ def _report_json(summary: dict) -> str:
     return LONE_SURROGATE.sub(lambda m: f"\\u{ord(m.group()):04x}", text)
 
 
+def _apply_window(
+    events: list[dict[str, Any]],
+    since_command: str | None,
+    scan_since: str | None,
+    transcript_path: Path,
+) -> tuple[
+    list[dict[str, Any]],
+    list[dict[str, Any]],
+    int | None,
+    datetime | None,
+    int | None,
+    str | None,
+]:
+    """Blank events outside ``--since-command`` and ``--scan-since``.
+
+    Returns ``(events, all_events, since_event, cutoff, events_before, error)``,
+    where *all_events* holds the post-``--since-command`` events before
+    ``--scan-since`` blanking. When *error* is set, print it to stderr and exit 2.
+    """
+    since_event = None
+    if since_command:
+        if not COMMAND_NAME.fullmatch(since_command):
+            return (
+                events,
+                events,
+                None,
+                None,
+                None,
+                f"--since-command expects a command name such as 'retro', got {since_command!r}",
+            )
+        since_event = last_command_event(events, since_command)
+        if since_event is None:
+            # An empty finding list here would read as "the run was clean".
+            return (
+                events,
+                events,
+                None,
+                None,
+                None,
+                f"/{since_command} (or ${since_command}) was never invoked in {transcript_path}",
+            )
+        events = [ev if k >= since_event else {} for k, ev in enumerate(events)]
+    # `is None`: an empty value is given, not omitted, and must not widen the
+    # scan to the whole session.
+    cutoff = None
+    events_before = None
+    all_events = events
+    if scan_since is not None:
+        cutoff = parse_time(scan_since)
+        if cutoff is None:
+            return (
+                events,
+                all_events,
+                since_event,
+                None,
+                None,
+                f"--scan-since is not an ISO 8601 time: {scan_since!r}",
+            )
+        events, events_before, newer = blank_before(events, cutoff)
+        if not newer:
+            # An empty finding list here would read as "nothing happened since".
+            return (
+                events,
+                all_events,
+                since_event,
+                cutoff,
+                events_before,
+                f"No event at or after {scan_since} in {transcript_path}",
+            )
+    return events, all_events, since_event, cutoff, events_before, None
+
+
+def _dispatch_signal(
+    sid: str,
+    func: Callable[..., list[dict]],
+    events: list[dict[str, Any]],
+    user_texts: list[tuple[int, str]],
+    assistant_texts: list[tuple[int, str]],
+    tool_uses: list[ToolUse],
+    all_tool_uses: list[ToolUse],
+    bypass_from: int | None,
+) -> list[dict]:
+    """Run one signal with the arguments its signature expects."""
+    if func in (
+        signal_user_corrections,
+        signal_prompt_repetition,
+        signal_prompt_sequence_repetition,
+    ):
+        return func(user_texts)
+    if func is signal_skill_reminder_vs_invoke:
+        return func(events)
+    if func is signal_tool_count_vs_task:
+        return func(tool_uses, user_texts)
+    if func is signal_skipped_verification:
+        return func(assistant_texts, all_tool_uses)
+    if func is signal_main_branch_work:
+        return [f for f in func(all_tool_uses) if events[f["turn"]]]
+    if func is signal_wrong_tool_choice:
+        return func(tool_uses, bypass_from)
+    if sid == "C6" or func is signal_rule_exists_but_violated:
+        return []  # runs last, needs the other findings
+    return func(tool_uses)
+
+
+def run_signals(
+    events: list[dict[str, Any]],
+    all_events: list[dict[str, Any]],
+    selected: set[str],
+    global_rules_file: Path | None = None,
+) -> tuple[list[dict], int, int]:
+    """Run *selected* signals (plus C6 dependencies) and return
+    ``(findings, user_message_count, tool_use_count)``.
+    """
+    # Read whole, then cut: what was set before the window (the permission mode, a
+    # scheduled prompt, the branch, a verification run) still holds inside it.
+    all_tool_uses = extract_tool_uses(all_events)
+    user_texts = [t for t in extract_user_texts(all_events) if events[t[0]]]
+    assistant_texts = [t for t in extract_assistant_texts(all_events) if events[t[0]]]
+    tool_uses = [use for use in all_tool_uses if events[use[0]]]
+    bypass_from = bypass_permissions_from(all_events)
+
+    findings: list[dict] = []
+    for sid, func in SIGNAL_FUNCS.items():
+        if sid not in selected:
+            continue
+        findings.extend(
+            _dispatch_signal(
+                sid,
+                func,
+                events,
+                user_texts,
+                assistant_texts,
+                tool_uses,
+                all_tool_uses,
+                bypass_from,
+            )
+        )
+
+    if "C6" in selected:
+        # C6 counts how often OTHER signals fired. Selecting it alone would
+        # silently report "no violations" — an empty result that reads like a
+        # clean bill of health. Compute its dependencies regardless of the
+        # --signals filter, without adding them to the reported findings.
+        dep_findings = list(findings)
+        for dep in C6_RULE_KEYWORDS:
+            if dep in selected:
+                continue
+            fn = SIGNAL_FUNCS.get(dep)
+            if fn is None:
+                continue
+            dep_findings.extend(
+                _dispatch_signal(
+                    dep,
+                    fn,
+                    events,
+                    user_texts,
+                    assistant_texts,
+                    tool_uses,
+                    all_tool_uses,
+                    bypass_from,
+                )
+            )
+        rules = ""
+        rules_file = global_rules_file or Path.home() / ".claude" / "CLAUDE.md"
+        try:
+            rules = rules_file.read_text(encoding="utf-8")
+        except OSError:
+            pass  # no readable global rules: C6 then has nothing to match against
+        findings.extend(
+            signal_rule_exists_but_violated(
+                dep_findings, rules, extract_hook_denials(tool_uses)
+            )
+        )
+
+    return findings, len(user_texts), len(tool_uses)
+
+
+def _format_text(
+    summary: dict[str, Any],
+    skipped: Iterable[str],
+    effective_host: str | None,
+    events_before: int | None,
+) -> str:
+    """Format a detector summary dictionary as human-readable text."""
+    lines = [
+        f"Transcript: {summary['transcript']}",
+        f"Events: {summary['events_total']}  User msgs: {summary['user_messages']}  Tool uses: {summary['tool_uses']}",
+        f"Input format: {summary['coverage']['status']}",
+    ]
+    if effective_host is not None:
+        lines.append(f"Host: {effective_host}")
+    skipped_list = list(skipped)
+    if skipped_list:
+        lines.append(f"Signals skipped (no host evidence): {','.join(skipped_list)}")
+    if events_before is not None:
+        lines.append(
+            f"--scan-since {summary['scan_since']}: "
+            f"{events_before} events before it were not read"
+        )
+    lines.append(f"Findings: {summary['findings_total']}")
+    for f in summary["findings"]:
+        lines.append(f"  - [{f['signal']}] {f['name']}: {f}")
+    return "\n".join(lines)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--transcript-file", required=True, type=Path)
@@ -2994,52 +3156,14 @@ def main() -> int:
             print(f"Transcript: {args.transcript_file}")
             print(f"Analysis not run: {coverage['reason']}")
         return 2
+
     effective_host = args.host if args.host is not None else infer_host(events)
-    since_event = None
-    if args.since_command:
-        if not COMMAND_NAME.fullmatch(args.since_command):
-            print(
-                f"--since-command expects a command name such as 'retro', "
-                f"got {args.since_command!r}",
-                file=sys.stderr,
-            )
-            return 2
-        since_event = last_command_event(events, args.since_command)
-        if since_event is None:
-            # An empty finding list here would read as "the run was clean".
-            print(
-                f"/{args.since_command} (or ${args.since_command}) was never invoked in {args.transcript_file}",
-                file=sys.stderr,
-            )
-            return 2
-        events = [ev if k >= since_event else {} for k, ev in enumerate(events)]
-    # `is None`: an empty value is given, not omitted, and must not widen the
-    # scan to the whole session.
-    events_before = None
-    all_events = events
-    if args.scan_since is not None:
-        cutoff = parse_time(args.scan_since)
-        if cutoff is None:
-            print(
-                f"--scan-since is not an ISO 8601 time: {args.scan_since!r}",
-                file=sys.stderr,
-            )
-            return 2
-        events, events_before, newer = blank_before(events, cutoff)
-        if not newer:
-            # An empty finding list here would read as "nothing happened since".
-            print(
-                f"No event at or after {args.scan_since} in {args.transcript_file}",
-                file=sys.stderr,
-            )
-            return 2
-    # Read whole, then cut: what was set before the window (the permission mode, a
-    # scheduled prompt, the branch, a verification run) still holds inside it.
-    all_tool_uses = extract_tool_uses(all_events)
-    user_texts = [t for t in extract_user_texts(all_events) if events[t[0]]]
-    assistant_texts = [t for t in extract_assistant_texts(all_events) if events[t[0]]]
-    tool_uses = [use for use in all_tool_uses if events[use[0]]]
-    bypass_from = bypass_permissions_from(all_events)
+    events, all_events, since_event, cutoff, events_before, window_error = (
+        _apply_window(events, args.since_command, args.scan_since, args.transcript_file)
+    )
+    if window_error is not None:
+        print(window_error, file=sys.stderr)
+        return 2
 
     if args.signals is not None:
         selected = {s.strip() for s in args.signals.split(",") if s.strip()}
@@ -3048,72 +3172,16 @@ def main() -> int:
     skipped = (
         skipped_for(effective_host, tuple(SIGNAL_FUNCS)) if args.signals is None else ()
     )
-    findings = []
-    for sid, func in SIGNAL_FUNCS.items():
-        if sid not in selected:
-            continue
-        # Dispatch arg shape
-        if func in (
-            signal_user_corrections,
-            signal_prompt_repetition,
-            signal_prompt_sequence_repetition,
-        ):
-            findings.extend(func(user_texts))
-        elif func is signal_skill_reminder_vs_invoke:
-            findings.extend(func(events))
-        elif func is signal_tool_count_vs_task:
-            findings.extend(func(tool_uses, user_texts))
-        elif func is signal_skipped_verification:
-            findings.extend(func(assistant_texts, all_tool_uses))
-        elif func is signal_main_branch_work:
-            findings.extend(f for f in func(all_tool_uses) if events[f["turn"]])
-        elif func is signal_wrong_tool_choice:
-            findings.extend(func(tool_uses, bypass_from))
-        elif func is signal_rule_exists_but_violated:
-            continue  # runs last, needs the other findings
-        else:
-            findings.extend(func(tool_uses))
 
-    if "C6" in selected:
-        # C6 counts how often OTHER signals fired. Selecting it alone would
-        # silently report "no violations" — an empty result that reads like a
-        # clean bill of health. Compute its dependencies regardless of the
-        # --signals filter, without adding them to the reported findings.
-        dep_findings = list(findings)
-        for dep in C6_RULE_KEYWORDS:
-            if dep in selected:
-                continue
-            fn = SIGNAL_FUNCS.get(dep)
-            if fn is None:
-                continue
-            if fn is signal_skipped_verification:
-                dep_findings.extend(fn(assistant_texts, all_tool_uses))
-            elif fn is signal_main_branch_work:
-                dep_findings.extend(f for f in fn(all_tool_uses) if events[f["turn"]])
-            elif fn is signal_wrong_tool_choice:
-                # Same suppression as the reported pass — otherwise C6 still
-                # counts the findings A11 just withheld and escalates on them.
-                dep_findings.extend(fn(tool_uses, bypass_from))
-            else:
-                dep_findings.extend(fn(tool_uses))
-        findings_for_c6 = dep_findings
-        rules = ""
-        rules_file = args.global_rules_file or Path.home() / ".claude" / "CLAUDE.md"
-        try:
-            rules = rules_file.read_text(encoding="utf-8")
-        except OSError:
-            pass  # no readable global rules: C6 then has nothing to match against
-        findings.extend(
-            signal_rule_exists_but_violated(
-                findings_for_c6, rules, extract_hook_denials(tool_uses)
-            )
-        )
+    findings, user_message_count, tool_use_count = run_signals(
+        events, all_events, selected, args.global_rules_file
+    )
 
     summary = {
         "transcript": str(args.transcript_file),
         "events_total": len(events),
-        "user_messages": len(user_texts),
-        "tool_uses": len(tool_uses),
+        "user_messages": user_message_count,
+        "tool_uses": tool_use_count,
         "coverage": coverage,
         "findings_total": len(findings),
         "findings": findings,
@@ -3126,29 +3194,13 @@ def main() -> int:
         summary["signals_skipped_reason"] = "no host evidence on this source"
     if since_event is not None:
         summary["since_event"] = since_event
-    if events_before is not None:
+    if events_before is not None and cutoff is not None:
         summary["scan_since"] = cutoff.isoformat()
         summary["events_before_scan_since"] = events_before
     if args.output_format == "json":
         print(_report_json(summary))
     else:
-        print(f"Transcript: {summary['transcript']}")
-        print(
-            f"Events: {summary['events_total']}  User msgs: {summary['user_messages']}  Tool uses: {summary['tool_uses']}"
-        )
-        print(f"Input format: {coverage['status']}")
-        if effective_host is not None:
-            print(f"Host: {effective_host}")
-        if skipped:
-            print(f"Signals skipped (no host evidence): {','.join(skipped)}")
-        if events_before is not None:
-            print(
-                f"--scan-since {summary['scan_since']}: "
-                f"{events_before} events before it were not read"
-            )
-        print(f"Findings: {summary['findings_total']}")
-        for f in findings:
-            print(f"  - [{f['signal']}] {f['name']}: {f}")
+        print(_format_text(summary, skipped, effective_host, events_before))
     return 0
 
 

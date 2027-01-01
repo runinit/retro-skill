@@ -1550,6 +1550,87 @@ class TestHelpers(unittest.TestCase):
         self.assertEqual([u[1] for u in detect.extract_tool_uses(events)], ["Shell"])
 
 
+class TestRunSignalsAndA13Lookback(unittest.TestCase):
+    def test_run_signals_c6_computes_dependencies_without_emitting_them(self):
+        events = []
+        for i in range(4):
+            events.extend(
+                tool_use_pair(
+                    f"u{i}", "Bash", {"command": f"grep foo conf{i}.yaml"}, ""
+                )
+            )
+        with tempfile.NamedTemporaryFile(
+            mode="w", suffix=".md", delete=False, encoding="utf-8"
+        ) as tmp:
+            tmp.write("never grep on a structured file\n")
+            rules_path = Path(tmp.name)
+        try:
+            findings, user_count, tool_count = detect.run_signals(
+                events, events, {"C6"}, global_rules_file=rules_path
+            )
+        finally:
+            rules_path.unlink(missing_ok=True)
+        self.assertEqual(user_count, 0)
+        self.assertEqual(tool_count, 4)
+        self.assertEqual([f["signal"] for f in findings], ["C6"])
+        self.assertEqual(findings[0]["violated_signal"], "A11")
+        self.assertEqual(findings[0]["occurrences"], 4)
+
+    def test_run_signals_respects_all_events_for_windowed_a13(self):
+        prior_test = tool_use_pair("u1", "Bash", {"command": "pytest"}, "1 passed")
+        claim = {
+            "type": "assistant",
+            "message": {"content": [{"type": "text", "text": "All tests pass now."}]},
+        }
+        all_events = [*prior_test, claim]
+        windowed = [{}, {}, claim]
+        findings, user_count, tool_count = detect.run_signals(
+            windowed, all_events, {"A13"}
+        )
+        self.assertEqual(findings, [])
+        self.assertEqual(user_count, 0)
+        self.assertEqual(tool_count, 0)
+
+    def test_A13_lookback_boundary_counts_exact_window_only(self):
+        limit = detect.A13_LOOKBACK_BASH_CMDS
+        claim_turn = limit + 1
+        assistant_texts = [(claim_turn, "All tests pass now.")]
+
+        # Exactly `limit` Bash calls before claim: index 0 is the oldest kept call.
+        within = [(0, "Bash", {"command": "pytest"}, "ok", False)] + [
+            (k, "Bash", {"command": "echo hi"}, "hi", False) for k in range(1, limit)
+        ]
+        self.assertEqual(
+            detect.signal_skipped_verification(assistant_texts, within), []
+        )
+
+        # `limit + 1` Bash calls before claim: index 0 falls just outside lookback.
+        outside = [(0, "Bash", {"command": "pytest"}, "ok", False)] + [
+            (k, "Bash", {"command": "echo hi"}, "hi", False)
+            for k in range(1, limit + 1)
+        ]
+        out = detect.signal_skipped_verification(assistant_texts, outside)
+        self.assertEqual(len(out), 1)
+        self.assertEqual(out[0]["signal"], "A13")
+
+    def test_A13_same_turn_bash_verification_does_not_count(self):
+        tool_uses = [(5, "Bash", {"command": "pytest"}, "ok", False)]
+        out = detect.signal_skipped_verification(
+            [(5, "All tests pass now.")], tool_uses
+        )
+        self.assertEqual(len(out), 1)
+        self.assertEqual(out[0]["signal"], "A13")
+        self.assertEqual(out[0]["turn"], 5)
+
+    def test_A13_turn_zero_claim_with_turn_zero_bash_fires(self):
+        tool_uses = [(0, "Bash", {"command": "pytest"}, "ok", False)]
+        out = detect.signal_skipped_verification(
+            [(0, "All tests pass now.")], tool_uses
+        )
+        self.assertEqual(len(out), 1)
+        self.assertEqual(out[0]["signal"], "A13")
+
+
 if __name__ == "__main__":
     unittest.main()
 
