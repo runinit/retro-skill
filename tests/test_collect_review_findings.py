@@ -427,6 +427,68 @@ class CollectTest(unittest.TestCase):
         self.assertFalse(jira["fetched"])
         self.assertEqual(jira["status"], "unresolved")
 
+    def test_gitlab_user_lookup_is_cached_per_host(self):
+        user_calls: list[list[str]] = []
+        users = {"git.example.org": "alice", "git2.example.org": "bob"}
+
+        def runner(command):
+            host = command[command.index("--hostname") + 1]
+            endpoint = command[3] if command[2] == "--paginate" else command[2]
+            if endpoint == "user":
+                user_calls.append(list(command))
+                return {"username": users[host]}
+            if endpoint.endswith("discussions?per_page=100"):
+                return [
+                    {
+                        "notes": [
+                            {
+                                "id": 1,
+                                "body": "note",
+                                "author": {"username": users[host]},
+                                "created_at": "2026-09-18T12:00:00Z",
+                                "system": False,
+                                "resolvable": False,
+                            }
+                        ]
+                    }
+                ]
+            if endpoint.endswith(
+                ("commits?per_page=100", "closes_issues?per_page=100")
+            ):
+                return []
+            number = endpoint.rsplit("/", 1)[1]
+            return {
+                "title": f"MR {number}",
+                "state": "opened",
+                "web_url": f"https://{host}/group/app/-/merge_requests/{number}",
+                "description": "",
+                "source_branch": "b",
+            }
+
+        items = [
+            dss.artefact("git.example.org", "group/app", "merge_requests", 1)
+            | {"origin": "created"},
+            dss.artefact("git.example.org", "group/app", "merge_requests", 2)
+            | {"origin": "acted"},
+            dss.artefact("git2.example.org", "group/app", "merge_requests", 3)
+            | {"origin": "created"},
+        ]
+        result = crf.collect(
+            items,
+            None,
+            run=runner,
+            gitlab_hosts=("git.example.org", "git2.example.org"),
+        )
+        self.assertEqual(
+            user_calls,
+            [
+                ["glab", "api", "user", "--hostname", "git.example.org"],
+                ["glab", "api", "user", "--hostname", "git2.example.org"],
+            ],
+        )
+        self.assertTrue(all(a["fetched"] for a in result["artefacts"]))
+        self.assertEqual([a["self_comments"] for a in result["artefacts"]], [1, 1, 1])
+
 
 class ReviewFixesArtefactTest(unittest.TestCase):
     """Inputs from the independent review of eb232d8 that produced a wrong target."""

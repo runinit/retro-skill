@@ -104,61 +104,25 @@ not feedback on the work.
 from __future__ import annotations
 
 import argparse
-import importlib.util
 import json
 import os
 import re
 import subprocess
 import sys
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlparse
 
-HERE = Path(__file__).resolve().parent
+# The tests load this script by path, so its directory is not on sys.path there.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from retro_common import parse_iso_utc
+from sibling_loader import load_sibling
 
-
-def _load_scope():
-    spec = importlib.util.spec_from_file_location(
-        "derive_session_scope", HERE / "derive-session-scope.py"
-    )
-    if spec is None or spec.loader is None:
-        raise ImportError("cannot load derive-session-scope.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-scope = _load_scope()
-
-
-def _load_contract():
-    spec = importlib.util.spec_from_file_location(
-        "feedback_contract", HERE / "feedback-contract.py"
-    )
-    if spec is None or spec.loader is None:
-        raise ImportError("cannot load feedback-contract.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-contract = _load_contract()
-
-
-def _load_masking():
-    spec = importlib.util.spec_from_file_location(
-        "mask_secrets", HERE / "mask-secrets.py"
-    )
-    if spec is None or spec.loader is None:
-        raise ImportError("cannot load mask-secrets.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-_masking = _load_masking()
+scope = load_sibling(__file__, "derive-session-scope.py")
+contract = load_sibling(__file__, "feedback-contract.py")
+_masking = load_sibling(__file__, "mask-secrets.py")
 
 
 def _mask_opt(text: str | None) -> str | None:
@@ -244,17 +208,7 @@ BRANCH_TICKET_RE = re.compile(r"(?:^|/)(?P<key>[A-Z][A-Z0-9]{1,9}-\d+)(?=[-_/]|$
 # time
 
 
-def parse_time(value: str | None) -> datetime | None:
-    """ISO 8601, including offsets such as `+0000` without a colon."""
-    if not value:
-        return None
-    text = value.strip().replace("Z", "+00:00")
-    text = re.sub(r"([+-]\d{2})(\d{2})$", r"\1:\2", text)
-    try:
-        stamp = datetime.fromisoformat(text)
-    except ValueError:
-        return None
-    return stamp if stamp.tzinfo else stamp.replace(tzinfo=UTC)
+parse_time = parse_iso_utc
 
 
 def transcript_start(transcript: Path) -> datetime | None:
@@ -738,13 +692,24 @@ def _gh_autolinks(text: str, own_url: str) -> list[str]:
 # GitLab
 
 
-def fetch_gitlab(item: dict[str, Any], run: Runner) -> dict[str, Any]:
+def fetch_gitlab(
+    item: dict[str, Any],
+    run: Runner,
+    gitlab_users: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     enc = quote(item["project"], safe="")
     kind = "merge_requests" if item["kind"] == "merge_request" else "issues"
     base = f"projects/{enc}/{kind}/{item['number']}"
     host = ["--hostname", item["host"]]
+    hostname = item["host"]
+    if gitlab_users is not None and hostname in gitlab_users:
+        self_user = gitlab_users[hostname]
+    else:
+        self_user = run(["glab", "api", "user", *host])
+        if gitlab_users is not None:
+            gitlab_users[hostname] = self_user
     raw: dict[str, Any] = {
-        "self": run(["glab", "api", "user", *host]),
+        "self": self_user,
         "item": run(["glab", "api", base, *host]),
         "notes": run(
             ["glab", "api", "--paginate", f"{base}/discussions?per_page=100", *host]
@@ -990,24 +955,38 @@ def _read_github(item, run, self_logins) -> dict[str, Any]:
     return parse_github_pr(raw, self_logins)
 
 
-def _read_gitlab(item, run, self_logins, gitlab_hosts) -> dict[str, Any]:
+def _read_gitlab(
+    item,
+    run,
+    self_logins,
+    gitlab_hosts,
+    gitlab_users: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     # glab sends GITLAB_TOKEN to whatever --hostname names, so a link to a
     # foreign host in a PR description must not be followed.
     if item["host"] not in gitlab_hosts:
         raise RuntimeError(
             f"host {item['host']} not allowed — pass --gitlab-host {item['host']}"
         )
-    raw = fetch_gitlab(item, run)
+    raw = fetch_gitlab(item, run, gitlab_users=gitlab_users)
     _require_dict(raw["item"], "glab api")
     return parse_gitlab(raw, self_logins)
 
 
-def read_one(item, run, self_logins, gitlab_hosts=()) -> dict:
+def read_one(
+    item,
+    run,
+    self_logins,
+    gitlab_hosts=(),
+    gitlab_users: dict[str, Any] | None = None,
+) -> dict:
     """Read through an explicitly selected native integration; no fallback."""
     if item["forge"] == "github":
         return _read_github(item, run, self_logins)
     if item["forge"] == "gitlab":
-        return _read_gitlab(item, run, self_logins, gitlab_hosts)
+        return _read_gitlab(
+            item, run, self_logins, gitlab_hosts, gitlab_users=gitlab_users
+        )
     raise ValueError(f"no native reader for provider {item['forge']!r}")
 
 
@@ -1112,7 +1091,15 @@ def _unread(record: dict[str, Any], status: str, error: str) -> dict[str, Any]:
     }
 
 
-def _read_item(item, record, supplied, run, self_logins, gitlab_hosts):
+def _read_item(
+    item,
+    record,
+    supplied,
+    run,
+    self_logins,
+    gitlab_hosts,
+    gitlab_users: dict[str, Any] | None = None,
+):
     """(parsed, None) for a read artifact, (None, entry) for one not read.
 
     Supplied evidence is used as it stands; only GitHub and GitLab have a
@@ -1138,7 +1125,10 @@ def _read_item(item, record, supplied, run, self_logins, gitlab_hosts):
             "use the owning integration and supply --feedback-file; no fallback reader",
         )
     try:
-        return read_one(item, run, self_logins, gitlab_hosts), None
+        return (
+            read_one(item, run, self_logins, gitlab_hosts, gitlab_users=gitlab_users),
+            None,
+        )
     except Exception as exc:  # noqa: BLE001 - one artifact never ends the run
         return None, _unread(record, "read_failed", f"{type(exc).__name__}: {exc}")
 
@@ -1197,6 +1187,7 @@ def collect(
     # by native_urls_supplied() before collection starts.
     queue += [dict(_supplied_ref(url), origin="provided") for url in supplied]
     seen: set[tuple[str, str]] = set()
+    gitlab_users: dict[str, Any] = {}
     artefacts: list[dict[str, Any]] = []
     findings: list[dict[str, Any]] = []
     earlier = 0
@@ -1212,7 +1203,13 @@ def collect(
             continue
         record = {k: item.get(k) for k in ("url", "forge", "kind", "origin")}
         parsed, unread = _read_item(
-            item, record, supplied, run, self_logins, gitlab_hosts
+            item,
+            record,
+            supplied,
+            run,
+            self_logins,
+            gitlab_hosts,
+            gitlab_users=gitlab_users,
         )
         if unread:
             artefacts.append(unread)
