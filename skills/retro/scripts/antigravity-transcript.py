@@ -31,7 +31,6 @@ whole, with raw argument values. A result starts with its `Created At` and
 from __future__ import annotations
 
 import argparse
-import functools
 import json
 import re
 import sys
@@ -41,22 +40,6 @@ from typing import Any
 # The tests or siblings may load this script by path without scripts/ on sys.path.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from sibling_loader import load_sibling
-
-
-@functools.cache
-def _opencode():
-    return load_sibling(__file__, "opencode-transcript.py")
-
-
-@functools.cache
-def _t3code():
-    return load_sibling(__file__, "t3code-transcript.py")
-
-
-@functools.cache
-def _metrics():
-    return load_sibling(__file__, "collect-session-metrics.py")
-
 
 ANTIGRAVITY_ROW_TYPES = frozenset(
     {"USER_INPUT", "PLANNER_RESPONSE", "GENERIC", "CHECKPOINT", "SYSTEM_MESSAGE"}
@@ -143,7 +126,7 @@ def _hydrate_truncated_rows(
 
 def _extract_human_text(raw: Any) -> str:
     """The user's own words; the wrapper format is the one T3 Code writes."""
-    return _t3code()._human_text(raw)
+    return load_sibling(__file__, "t3code-transcript.py")._human_text(raw)
 
 
 def _parse_int(value: Any) -> int | None:
@@ -246,7 +229,9 @@ def _parse_generic_result(
                 is_error = int(match.group(1)) != 0
             except ValueError:
                 pass
-    return _opencode()._tool_result(tool_id, text, is_error)
+    return load_sibling(__file__, "opencode-transcript.py")._tool_result(
+        tool_id, text, is_error
+    )
 
 
 def _session_id_from_path(source_path: Path | None) -> str | None:
@@ -263,7 +248,7 @@ def _session_id_from_path(source_path: Path | None) -> str | None:
 def _collect_metrics(
     rows: list[dict[str, Any]], source_path: Path | None
 ) -> dict[str, Any]:
-    metrics = _metrics()
+    metrics = load_sibling(__file__, "collect-session-metrics.py")
     stamps = [
         stamp
         for row in rows
@@ -356,7 +341,11 @@ def normalize_events(
             text = _extract_human_text(row.get("content"))
             is_meta = not bool(text)
             if not is_meta:
-                human_seen.append(_t3code()._typed_text(row.get("content")))
+                human_seen.append(
+                    load_sibling(__file__, "t3code-transcript.py")._typed_text(
+                        row.get("content")
+                    )
+                )
             events.append(
                 {
                     "type": "user",

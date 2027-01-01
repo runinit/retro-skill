@@ -83,7 +83,6 @@ database cannot corrupt a session that is still being written.
 from __future__ import annotations
 
 import argparse
-import functools
 import json
 import os
 import re
@@ -99,12 +98,6 @@ _SCRIPTS_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
 from sibling_loader import load_sibling
-
-
-@functools.cache
-def _metrics():
-    return load_sibling(__file__, "collect-session-metrics.py")
-
 
 DEFAULT_DB = "~/.local/share/opencode/opencode.db"
 #: A block of a very large tool output is worth keeping for the friction signals
@@ -267,7 +260,7 @@ def render(conn: sqlite3.Connection, session_id: str) -> list[str]:
     else:
         lines = _render_legacy(conn, session_id)
     if lines:
-        metrics = _metrics()
+        metrics = load_sibling(__file__, "collect-session-metrics.py")
         parsed = [json.loads(line) for line in lines]
         stamps = [
             stamp

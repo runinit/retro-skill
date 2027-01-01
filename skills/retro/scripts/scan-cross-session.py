@@ -41,7 +41,6 @@ import json
 import os
 import re
 import shlex
-import subprocess
 import sys
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator
@@ -53,17 +52,23 @@ from markdown_it import MarkdownIt
 
 # The tests load this script by path, so its directory is not on sys.path there.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from retro_common import (
+    GIT_LOCATION_VARS,  # noqa: F401
+    REQUEST_LOG_TYPES,  # noqa: F401
+    SYNTHETIC_USER_MARKERS,  # noqa: F401
+    bare_project,
+    clean_git_env,  # noqa: F401
+    git_lines,
+    is_request_log,
+    is_synthetic_user_text,
+    parse_iso_utc,
+    result_text,
+)
 from sibling_loader import load_sibling
 
-
-def _load_sibling(filename: str):
-    """A sibling script, loaded by path: its name is hyphenated like ours."""
-    return load_sibling(__file__, filename)
-
-
-_masking = _load_sibling("mask-secrets.py")
+_masking = load_sibling(__file__, "mask-secrets.py")
 mask, squeeze = _masking.mask, _masking.squeeze
-fill_nested_result = _load_sibling("transcript-results.py").fill_nested_result
+fill_nested_result = load_sibling(__file__, "transcript-results.py").fill_nested_result
 
 DEFAULT_PROJECTS_DIR = Path.home() / ".claude" / "projects"
 CORRECTION_PATTERNS = re.compile(
@@ -187,7 +192,7 @@ def load_events(
                 # Claude Code's API request logs replay earlier messages, tool
                 # calls included; read as conversation they repeat every call.
                 # Blanked, not dropped, so event positions stay those of the file.
-                if _is_request_log(ev):
+                if is_request_log(ev):
                     ev = {}
                 events.append(fill_nested_result(ev))
     except OSError:
@@ -196,33 +201,8 @@ def load_events(
     return events
 
 
-#: Event types that log what the harness sent to the API, not the conversation.
-REQUEST_LOG_TYPES = frozenset({"api-request", "api-request-blob"})
-
-
-def _is_request_log(ev: dict) -> bool:
-    # `type` can be any JSON value; an unhashable one is simply not a log type.
-    kind = ev.get("type")
-    return isinstance(kind, str) and kind in REQUEST_LOG_TYPES
-
-
-# Turns that carry the "user" role but were not typed by a human. A copy of
-# `_SYNTHETIC_USER_MARKERS` in detect-mechanical.py, which explains each one;
-# tests/test_scan_cross_session.py fails when the two drift apart.
-SYNTHETIC_USER_MARKERS = (
-    "<task-notification>",
-    "[SYSTEM NOTIFICATION",
-    "<system-reminder>",
-    "<command-message>",
-    "<teammate-message",
-    "<agent-message",
-    "This session is being continued from a previous conversation",
-)
-
-
-def _is_synthetic_user_text(text: str) -> bool:
-    head = text.lstrip()[:400]
-    return any(marker in head for marker in SYNTHETIC_USER_MARKERS)
+_is_request_log = is_request_log
+_is_synthetic_user_text = is_synthetic_user_text
 
 
 def _user_text_blocks(message: Any, gaps: Counter[str]) -> list[str]:
@@ -283,7 +263,7 @@ def user_texts_of(events: list[dict[str, Any]], gaps: Counter[str]) -> list[str]
         # A slash-command expansion delivers its template as a sibling text
         # block of the <command-message> marker: one synthetic block makes the
         # whole message synthetic.
-        if any(_is_synthetic_user_text(t) for t in found):
+        if any(is_synthetic_user_text(t) for t in found):
             continue
         texts.extend(found)
     return texts
@@ -297,13 +277,7 @@ def _content_blocks(ev: dict[str, Any]) -> list[dict[str, Any]]:
     return [b for b in content if isinstance(b, dict)]
 
 
-def _result_text(block: dict[str, Any]) -> str:
-    content = block.get("content", "")
-    if isinstance(content, list):
-        return " ".join(
-            b.get("text", "") if isinstance(b, dict) else str(b) for b in content
-        )
-    return str(content)
+_result_text = result_text
 
 
 def tool_calls(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -326,41 +300,41 @@ def tool_calls(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
             elif block.get("type") == "tool_result":
                 call = pending.pop(block.get("tool_use_id"), None)
                 if call is not None:
-                    call["result"] = _result_text(block)
+                    call["result"] = result_text(block)
                     call["is_error"] = bool(block.get("is_error"))
     return calls
 
 
-def _timestamp(value: Any) -> datetime | None:
-    if not isinstance(value, str):
-        return None
-    try:
-        return datetime.fromisoformat(value)
-    except ValueError:
-        return None
+_timestamp = parse_iso_utc
+
+
+def iter_sessions(
+    files: list[tuple[Path, str]],
+    skipped: list[str] | None = None,
+) -> Iterator[dict[str, Any]]:
+    """Yield one session with its tool calls and time span at a time."""
+    for path, project in files:
+        events = load_events(path)
+        if not events:
+            if skipped is not None:
+                skipped.append(str(path))
+            continue
+        stamps = [t for t in (parse_iso_utc(ev.get("timestamp")) for ev in events) if t]
+        yield {
+            "id": path.stem,
+            "project": project,
+            "start": min(stamps) if stamps else None,
+            "end": max(stamps) if stamps else None,
+            "calls": tool_calls(events),
+        }
 
 
 def read_sessions(
     files: list[tuple[Path, str]],
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """Sessions with their tool calls and time span, plus the unreadable ones."""
-    sessions, skipped = [], []
-    for path, project in files:
-        events = load_events(path)
-        if not events:
-            skipped.append(str(path))
-            continue
-        stamps = [t for t in (_timestamp(ev.get("timestamp")) for ev in events) if t]
-        sessions.append(
-            {
-                "id": path.stem,
-                "project": project,
-                "start": min(stamps) if stamps else None,
-                "end": max(stamps) if stamps else None,
-                "calls": tool_calls(events),
-            }
-        )
-    return sessions, skipped
+    skipped: list[str] = []
+    return list(iter_sessions(files, skipped)), skipped
 
 
 # --- C1: corrections across sessions ------------------------------------------
@@ -523,26 +497,23 @@ def _failure_key(
 
 
 def recurring_failures(
-    sessions: list[dict[str, Any]], include_refusals: bool = False
+    sessions: Iterable[dict[str, Any]], include_refusals: bool = False
 ) -> dict[str, Any]:
     by_key: dict[tuple[str, str, str], dict[str, Any]] = {}
     excluded = Counter()
-    failed = (
-        (session, call)
-        for session in sessions
-        for call in session["calls"]
-        if call["is_error"]
-    )
-    for session, call in failed:
-        reason, key, line = _failure_key(call, include_refusals)
-        if reason:
-            excluded[reason] += 1
-            continue
-        entry = by_key.setdefault(
-            key, {"example": line[:200], "sessions": set(), "projects": set()}
-        )
-        entry["sessions"].add(session["id"])
-        entry["projects"].add(session["project"])
+    for session in sessions:
+        for call in session["calls"]:
+            if not call["is_error"]:
+                continue
+            reason, key, line = _failure_key(call, include_refusals)
+            if reason:
+                excluded[reason] += 1
+                continue
+            entry = by_key.setdefault(
+                key, {"example": line[:200], "sessions": set(), "projects": set()}
+            )
+            entry["sessions"].add(session["id"])
+            entry["projects"].add(session["project"])
     recurring = sorted(
         (
             {
@@ -563,12 +534,20 @@ def recurring_failures(
 
 
 def cmd_recurring_failures(args, files) -> int:
-    sessions, skipped = read_sessions(files)
-    found = recurring_failures(sessions, args.include_refusals)
+    skipped: list[str] = []
+    sessions_read = 0
+
+    def _counted() -> Iterator[dict[str, Any]]:
+        nonlocal sessions_read
+        for session in iter_sessions(files, skipped):
+            sessions_read += 1
+            yield session
+
+    found = recurring_failures(_counted(), args.include_refusals)
     output = {
         "mode": "recurring-failures",
         "days": args.days,
-        "sessions_read": len(sessions),
+        "sessions_read": sessions_read,
         "sessions_skipped": skipped,
         "excluded": found["excluded"],
         "recurring": found["recurring"][: args.limit],
@@ -581,40 +560,13 @@ def cmd_recurring_failures(args, files) -> int:
 # --- C5: follow-up sessions ------------------------------------------------------
 
 
-# Variables that choose the repository ahead of `-C`: set by a git hook or by
-# the caller's shell, they would make every probe answer for that repository.
-GIT_LOCATION_VARS = frozenset(
-    {
-        "GIT_DIR",
-        "GIT_WORK_TREE",
-        "GIT_COMMON_DIR",
-        "GIT_INDEX_FILE",
-        "GIT_OBJECT_DIRECTORY",
-    }
-)
-
-
-def _git_lines(directory: str, *args: str) -> list[str] | None:
-    """The output lines of one git command in a directory, or None."""
-    env = {k: v for k, v in os.environ.items() if k not in GIT_LOCATION_VARS}
-    try:
-        out = subprocess.run(
-            ["git", "-C", directory, *args],
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=False,  # a directory outside any repository is an ordinary answer
-            env=env,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    return out.stdout.split("\n") if out.returncode == 0 else None
+_git_lines = git_lines
 
 
 @functools.cache
 def _rev_parse(directory: str, *query: str) -> list[str] | None:
     """The answer lines of `git rev-parse` in a directory, or None."""
-    return _git_lines(directory, "rev-parse", *query)
+    return git_lines(directory, "rev-parse", *query)
 
 
 @functools.cache
@@ -622,7 +574,7 @@ def _branch_names(bare: str) -> frozenset[str]:
     """The branch names a bare repository knows: its own, and those of its
     remote-tracking branches without the remote's name (`origin/fix/x` is
     `fix/x`)."""
-    lines = _git_lines(
+    lines = git_lines(
         bare, "for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes"
     )
     names = set()
@@ -643,14 +595,10 @@ BARE_DIR = ".bare"
 def _bare_project(directory: Path) -> Path | None:
     """The nearest directory at or above `directory` that holds a bare
     repository named `.bare`, or None."""
-    for candidate in (directory, *directory.parents):
-        bare = candidate / BARE_DIR
-        if bare.is_dir() and _rev_parse(str(bare), "--is-bare-repository") == [
-            "true",
-            "",
-        ]:
-            return candidate
-    return None
+    return bare_project(
+        directory,
+        lambda bare: _rev_parse(str(bare), "--is-bare-repository") == ["true", ""],
+    )
 
 
 def _worktree_depth(project: Path, probe: Path, parts: tuple[str, ...]) -> int:
@@ -759,13 +707,17 @@ Edits = dict[tuple[str | None, str], dict[str, list[tuple[str, str]]]]
 
 
 def _collect_work(
-    sessions: list[dict[str, Any]],
-) -> tuple[Edits, dict[str, list[str]], dict[str, list[str]]]:
-    """Per session: the edits by file, the commits written, the commits reverted."""
+    sessions: Iterable[dict[str, Any]],
+) -> tuple[Edits, dict[str, list[str]], dict[str, list[str]], list[dict[str, Any]]]:
+    """Per session: edits by file, commits written, commits reverted, and spans."""
     edits: Edits = defaultdict(lambda: defaultdict(list))
     commits: dict[str, list[str]] = defaultdict(list)
     reverts: dict[str, list[str]] = defaultdict(list)
+    spans: list[dict[str, Any]] = []
     for session in sessions:
+        spans.append(
+            {"id": session["id"], "start": session["start"], "end": session["end"]}
+        )
         for call in (c for c in session["calls"] if not c["is_error"]):
             pairs = _edit_pairs(call)
             path = call["input"].get("file_path")
@@ -775,7 +727,7 @@ def _collect_work(
                 command = str(call["input"].get("command", ""))
                 commits[session["id"]].extend(COMMIT_LINE_RE.findall(call["result"]))
                 reverts[session["id"]].extend(_revert_targets(command))
-    return edits, commits, reverts
+    return edits, commits, reverts, spans
 
 
 def _pairs_in_window(
@@ -840,11 +792,11 @@ def _reverted_commits(
 
 
 def follow_up_sessions(
-    sessions: list[dict[str, Any]], window: timedelta
+    sessions: Iterable[dict[str, Any]], window: timedelta
 ) -> dict[str, list[dict[str, Any]]]:
     """Session pairs where the later one undid or rewrote the earlier one's work."""
-    edits, commits, reverts = _collect_work(sessions)
-    pairs = _pairs_in_window(sessions, window)
+    edits, commits, reverts, spans = _collect_work(sessions)
+    pairs = _pairs_in_window(spans, window)
     return {
         "rewritten_edits": _rewritten_edits(edits, pairs),
         "reverted_commits": _reverted_commits(commits, reverts, pairs),
@@ -852,13 +804,21 @@ def follow_up_sessions(
 
 
 def cmd_follow_up_sessions(args, files) -> int:
-    sessions, skipped = read_sessions(files)
-    found = follow_up_sessions(sessions, timedelta(days=args.window_days))
+    skipped: list[str] = []
+    sessions_read = 0
+
+    def _counted() -> Iterator[dict[str, Any]]:
+        nonlocal sessions_read
+        for session in iter_sessions(files, skipped):
+            sessions_read += 1
+            yield session
+
+    found = follow_up_sessions(_counted(), timedelta(days=args.window_days))
     output = {
         "mode": "follow-up-sessions",
         "days": args.days,
         "window_days": args.window_days,
-        "sessions_read": len(sessions),
+        "sessions_read": sessions_read,
         "sessions_skipped": skipped,
         "reverted_commits": found["reverted_commits"][: args.limit],
         "rewritten_edits": found["rewritten_edits"][: args.limit],

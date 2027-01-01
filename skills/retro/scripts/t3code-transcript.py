@@ -76,7 +76,6 @@ No input file is modified; the database is opened read-only.
 from __future__ import annotations
 
 import argparse
-import functools
 import json
 import re
 import shlex
@@ -89,17 +88,6 @@ from typing import Any
 # The tests or siblings may load this script by path without scripts/ on sys.path.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from sibling_loader import load_sibling
-
-
-@functools.cache
-def _opencode():
-    return load_sibling(__file__, "opencode-transcript.py")
-
-
-@functools.cache
-def _metrics():
-    return load_sibling(__file__, "collect-session-metrics.py")
-
 
 #: Turn item types measured in the T3 store (v0.1.16-nightly.20261210.6030).
 T3_ITEM_TYPES = frozenset(
@@ -436,7 +424,7 @@ def _ordered(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _collect_metrics(rows: list[dict[str, Any]]) -> dict[str, Any]:
-    metrics = _metrics()
+    metrics = load_sibling(__file__, "collect-session-metrics.py")
     stamps = [
         stamp
         for row in rows
@@ -545,7 +533,7 @@ def normalize_events(
         if status == "running":
             continue
         output = item.get("output")
-        result = _opencode()._tool_result(
+        result = load_sibling(__file__, "opencode-transcript.py")._tool_result(
             use["id"], _text_of(output), _is_error(item, output)
         )
         if item.get("parentItemId") is not None:

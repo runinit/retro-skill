@@ -19,23 +19,16 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import importlib.util
 import json
 import shutil
+import sys
 from pathlib import Path
 
+# The tests load this script by path, so its directory is not on sys.path there.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from sibling_loader import load_sibling
 
-def load_validator():
-    source = Path(__file__).with_name("validate-evals.py")
-    spec = importlib.util.spec_from_file_location("retro_eval_validator", source)
-    if spec is None or spec.loader is None:
-        raise ImportError(f"cannot load {source}")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-validator = load_validator()
+validator = load_sibling(__file__, "validate-evals.py")
 
 
 def digest(path: Path) -> str:

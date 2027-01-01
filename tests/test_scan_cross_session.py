@@ -6,7 +6,10 @@
 
 from __future__ import annotations
 
+import argparse
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import shutil
@@ -1025,6 +1028,148 @@ class FollowUpSessionsTest(TempDirCase):
         [hit] = self._found()["reverted_commits"]
         self.assertEqual(
             hit, {"commit": "1a2b3c4d", "earlier_session": "a", "later_session": "b"}
+        )
+
+    def test_mixed_naive_and_aware_timestamps_do_not_crash(self) -> None:
+        path = str(self.root / "loose" / "mixed.md")
+        naive = Transcript(1)
+        naive.events.append(
+            {
+                "type": "assistant",
+                "timestamp": "2026-09-01T10:00:00",
+                "message": {
+                    "content": [
+                        {
+                            "type": "tool_use",
+                            "id": "toolu_naive",
+                            "name": "Edit",
+                            "input": {
+                                "file_path": path,
+                                "old_string": "old text",
+                                "new_string": self.WROTE,
+                            },
+                        }
+                    ]
+                },
+            }
+        )
+        naive.events.append(
+            {
+                "type": "user",
+                "timestamp": "2026-09-01T12:05:00+02:00",
+                "message": {
+                    "content": [
+                        {
+                            "type": "tool_result",
+                            "tool_use_id": "toolu_naive",
+                            "content": "ok",
+                            "is_error": False,
+                        }
+                    ]
+                },
+            }
+        )
+        naive.write(self.root, "-p", "a")
+        aware = Transcript(2)
+        aware.events.append(
+            {
+                "type": "assistant",
+                "timestamp": "2026-09-02T10:00:00Z",
+                "message": {
+                    "content": [
+                        {
+                            "type": "tool_use",
+                            "id": "toolu_aware",
+                            "name": "Edit",
+                            "input": {
+                                "file_path": path,
+                                "old_string": self.WROTE,
+                                "new_string": "rewritten later",
+                            },
+                        }
+                    ]
+                },
+            }
+        )
+        aware.events.append(
+            {
+                "type": "user",
+                "timestamp": "2026-09-02T10:01:00",
+                "message": {
+                    "content": [
+                        {
+                            "type": "tool_result",
+                            "tool_use_id": "toolu_aware",
+                            "content": "ok",
+                            "is_error": False,
+                        }
+                    ]
+                },
+            }
+        )
+        aware.write(self.root, "-p", "b")
+        sessions = _sessions(self.root)
+        by_id = {s["id"]: s for s in sessions}
+        self.assertEqual(by_id["a"]["start"], datetime(2026, 9, 1, 10, 0, tzinfo=UTC))
+        self.assertEqual(by_id["a"]["end"], datetime(2026, 9, 1, 10, 5, tzinfo=UTC))
+        [hit] = scs.follow_up_sessions(sessions, timedelta(days=7))["rewritten_edits"]
+        self.assertEqual((hit["earlier_session"], hit["later_session"]), ("a", "b"))
+
+    def test_streaming_generators_match_list_input_and_cli_counts(self) -> None:
+        path = str(self.root / "loose" / "stream.md")
+        for name, old, new in (
+            ("a", "old text", self.WROTE),
+            ("b", self.WROTE, "updated text"),
+        ):
+            (
+                Transcript(1 if name == "a" else 2)
+                .call(
+                    "Edit",
+                    {"file_path": path, "old_string": old, "new_string": new},
+                    "ok",
+                )
+                .call("Bash", {"command": "x"}, "Exit code 1\nerror: disk full", True)
+                .write(self.root, "-p", name)
+            )
+        files = scs.session_files(self.root, None, 3650)
+        files.append((self.root / "-p" / "missing.jsonl", "-p"))
+        sessions, _skipped = scs.read_sessions(files)
+        self.assertEqual(
+            scs.recurring_failures(iter(sessions)),
+            scs.recurring_failures(sessions),
+        )
+        self.assertEqual(
+            scs.follow_up_sessions(iter(sessions), timedelta(days=7)),
+            scs.follow_up_sessions(sessions, timedelta(days=7)),
+        )
+        rec = _run(self.root, "--recurring-failures")
+        self.assertEqual(rec["sessions_read"], 2)
+        self.assertEqual(len(rec["recurring"]), 1)
+        fu = _run(self.root, "--follow-up-sessions")
+        self.assertEqual(fu["sessions_read"], 2)
+        self.assertEqual(len(fu["rewritten_edits"]), 1)
+        # Verify cmd_* stream through iter_sessions without calling read_sessions.
+        args = argparse.Namespace(
+            days=3650, limit=20, include_refusals=False, window_days=7
+        )
+        with mock.patch.object(
+            scs, "read_sessions", side_effect=AssertionError("must stream")
+        ):
+            buf_rec = io.StringIO()
+            with contextlib.redirect_stdout(buf_rec):
+                self.assertEqual(scs.cmd_recurring_failures(args, files), 0)
+            buf_fu = io.StringIO()
+            with contextlib.redirect_stdout(buf_fu):
+                self.assertEqual(scs.cmd_follow_up_sessions(args, files), 0)
+        rec_stream = json.loads(buf_rec.getvalue())
+        fu_stream = json.loads(buf_fu.getvalue())
+        self.assertEqual(rec_stream["sessions_read"], 2)
+        self.assertEqual(
+            rec_stream["sessions_skipped"], [str(self.root / "-p" / "missing.jsonl")]
+        )
+        self.assertEqual(fu_stream["sessions_read"], 2)
+        self.assertEqual(
+            fu_stream["sessions_skipped"], [str(self.root / "-p" / "missing.jsonl")]
         )
 
 

@@ -26,6 +26,7 @@ FLOOR = ">=3.11"
 LOADED_BY_PATH = {
     "feedback-contract.py",
     "mask-secrets.py",
+    "retro_common.py",
     "sibling_loader.py",
     "transcript-results.py",
 }
