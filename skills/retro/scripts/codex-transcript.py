@@ -731,7 +731,7 @@ def is_codex_rows(rows: list[dict[str, Any]]) -> bool:
 class _Normalizer:
     """Stateful conversion of Codex rollout records into Claude-shaped events."""
 
-    def __init__(self, human_texts: set[str]) -> None:
+    def __init__(self, human_texts: set[str] | None) -> None:
         self.events: list[Any] = []
         self.human_texts = human_texts
         self.human_seen: list[str] = []
