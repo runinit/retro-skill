@@ -50,3 +50,4 @@ that moved with its code may be fixed in place.
 - [ADR-010: Review feedback and detail lookups](ADR-010-review-collector-output.md)
 - [ADR-012: One host registry gates signals per host](ADR-012-host-registry.md)
 - [ADR-013: GEMINI.md points at AGENTS.md](ADR-013-gemini-md-pointer.md)
+- [ADR-014: Measure Gemini, Antigravity and OpenCode steering files in steering-size.py](ADR-014-steering-size-host-parity.md)

@@ -13,11 +13,18 @@ A report, never a gate: it prints sizes and exits 0 whatever they are.
 
 Files read (a missing one is listed with "exists": false):
 
-- <repo>/AGENTS.md and <repo>/CLAUDE.md, the repository root only
+- <repo>/AGENTS.md, <repo>/CLAUDE.md and <repo>/GEMINI.md, the repository
+  root only
 - <home>/.claude/CLAUDE.md, the global rules file of Claude Code
 - <home>/.codex/AGENTS.md, the global instructions of Codex
 - <home>/.agents/AGENTS.md, the shared instructions of the other agents
   (T3 Code, Antigravity, Pi, Muse read this root)
+- <home>/.gemini/GEMINI.md, the global instructions of Gemini and Antigravity
+- <home>/.config/opencode/AGENTS.md, the global instructions of OpenCode
+
+Per ADR-013, <repo>/GEMINI.md is a single-line pointer to AGENTS.md, not a
+second rule store; it is measured so --proposed GEMINI.md=... works and
+accidental rule accumulation is visible.
 
 An "@AGENTS.md" or "@./AGENTS.md" token in the repo CLAUDE.md, outside code
 spans and fenced blocks, imports that file, so it loads for Claude Code too
@@ -39,6 +46,7 @@ import re
 from pathlib import Path
 
 CLAUDE_MD = "CLAUDE.md"
+GEMINI_MD = "GEMINI.md"
 CODE_SPAN = re.compile(r"(`+).*?\1", re.DOTALL)
 # A code span never crosses a blank line (CommonMark), so spans are stripped
 # per paragraph: a lone backtick cannot swallow an import further down.
@@ -88,9 +96,12 @@ def build_report(repo: Path | None, home: Path, proposed: dict[str, Path]) -> di
         files.append(measure(repo / "AGENTS.md"))
         files[0]["imported_by_claude_md"] = imports_agents_md(repo / CLAUDE_MD)
         files.append(measure(repo / CLAUDE_MD))
+        files.append(measure(repo / GEMINI_MD))
     files.append(measure(home / ".claude" / CLAUDE_MD))
     files.append(measure(home / ".codex" / "AGENTS.md"))
     files.append(measure(home / ".agents" / "AGENTS.md"))
+    files.append(measure(home / ".gemini" / GEMINI_MD))
+    files.append(measure(home / ".config" / "opencode" / "AGENTS.md"))
     # A symlink (CLAUDE.md -> AGENTS.md) makes two entries one file: mark the
     # second, and give a proposed delta to every entry of that file.
     by_path: dict[str, list[dict]] = {}

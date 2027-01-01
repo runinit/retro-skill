@@ -62,27 +62,74 @@ class SteeringSizeTest(unittest.TestCase):
         r = self.run_main("--repo", str(self.repo))
         self.assertEqual(
             [Path(f["path"]).name for f in r["files"]],
-            ["AGENTS.md", "CLAUDE.md", "CLAUDE.md", "AGENTS.md", "AGENTS.md"],
+            [
+                "AGENTS.md",
+                "CLAUDE.md",
+                "GEMINI.md",
+                "CLAUDE.md",
+                "AGENTS.md",
+                "AGENTS.md",
+                "GEMINI.md",
+                "AGENTS.md",
+            ],
         )
         agents = self.entry(r, self.repo / "AGENTS.md")
         self.assertEqual((agents["lines"], agents["bytes"]), (3, 10))
         self.assertFalse(agents["imported_by_claude_md"])
         self.assertFalse(self.entry(r, self.repo / "CLAUDE.md")["exists"])
+        self.assertFalse(self.entry(r, self.repo / "GEMINI.md")["exists"])
         glob = self.entry(r, self.home / ".claude" / "CLAUDE.md")
         self.assertEqual(
             (glob["lines"], glob["bytes"], glob["approx_tokens"]), (1, 401, 100)
         )
         self.assertEqual(self.entry(r, self.home / ".codex" / "AGENTS.md")["lines"], 2)
+        self.assertFalse(self.entry(r, self.home / ".gemini" / "GEMINI.md")["exists"])
+        self.assertFalse(
+            self.entry(r, self.home / ".config" / "opencode" / "AGENTS.md")["exists"]
+        )
 
     def test_without_repo_only_global_files(self):
         r = self.run_main()
-        self.assertEqual(len(r["files"]), 3)
+        self.assertEqual(len(r["files"]), 5)
         self.assertTrue(all(not f["exists"] for f in r["files"]))
 
     def test_shared_agents_root_is_measured(self):
         self.write(self.home / ".agents" / "AGENTS.md", "shared rule\n")
         r = self.run_main()
         self.assertEqual(self.entry(r, self.home / ".agents" / "AGENTS.md")["lines"], 1)
+
+    def test_repo_gemini_md_measured_and_accepts_relative_proposed(self):
+        target = self.write(
+            self.repo / "GEMINI.md", "See AGENTS.md for the project rules.\n"
+        )
+        grown = self.write(
+            self.repo.parent / "gemini-grown.md",
+            "See AGENTS.md for the project rules.\nextra\n",
+        )
+        r = self.run_main("--repo", str(self.repo), "--proposed", f"GEMINI.md={grown}")
+        entry = self.entry(r, target)
+        self.assertEqual((entry["lines"], entry["bytes"]), (1, 37))
+        self.assertEqual(entry["proposed_delta"], {"lines": 1, "bytes": 6})
+
+    def test_global_gemini_md_measured_and_accepts_proposed(self):
+        target = self.write(self.home / ".gemini" / "GEMINI.md", "global rule\n")
+        grown = self.write(
+            self.repo.parent / "global-gemini.md", "global rule\nsecond\n"
+        )
+        r = self.run_main("--proposed", f"{target}={grown}")
+        entry = self.entry(r, target)
+        self.assertEqual((entry["lines"], entry["bytes"]), (1, 12))
+        self.assertEqual(entry["proposed_delta"], {"lines": 1, "bytes": 7})
+
+    def test_global_opencode_agents_md_measured_and_accepts_proposed(self):
+        target = self.write(
+            self.home / ".config" / "opencode" / "AGENTS.md", "opencode rule\n"
+        )
+        shrunk = self.write(self.repo.parent / "opencode-shrunk.md", "rule\n")
+        r = self.run_main("--proposed", f"{target}={shrunk}")
+        entry = self.entry(r, target)
+        self.assertEqual((entry["lines"], entry["bytes"]), (1, 14))
+        self.assertEqual(entry["proposed_delta"], {"lines": 0, "bytes": -9})
 
     def test_claude_md_that_imports_agents_md(self):
         self.write(self.repo / "AGENTS.md", "rules\n")
@@ -155,6 +202,17 @@ class SteeringSizeTest(unittest.TestCase):
         claude = self.entry(r, self.repo / "CLAUDE.md")
         self.assertEqual(claude["proposed_delta"], delta)
         self.assertEqual(claude["same_file_as"], str(agents))
+
+    def test_symlinked_gemini_md_gets_the_agents_md_delta(self):
+        agents = self.write(self.repo / "AGENTS.md", "a\nb\n")
+        (self.repo / "GEMINI.md").symlink_to("AGENTS.md")
+        grown = self.write(self.repo.parent / "grown.md", "a\nb\nc\n")
+        r = self.run_main("--repo", str(self.repo), "--proposed", f"{agents}={grown}")
+        delta = {"lines": 1, "bytes": 2}
+        self.assertEqual(self.entry(r, agents)["proposed_delta"], delta)
+        gemini = self.entry(r, self.repo / "GEMINI.md")
+        self.assertEqual(gemini["proposed_delta"], delta)
+        self.assertEqual(gemini["same_file_as"], str(agents))
 
     def test_relative_target_is_read_against_the_repo(self):
         self.write(self.repo / "AGENTS.md", "a\n")
