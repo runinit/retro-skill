@@ -20,6 +20,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from collections import Counter
 from pathlib import Path
 from unittest import mock
 
@@ -855,6 +856,62 @@ class DelegateTaskChildThreadsTest(unittest.TestCase):
             self.assertEqual(
                 dss.subagent_transcripts(parent_path), [child_path.resolve()]
             )
+
+
+class ScopeCachingTest(unittest.TestCase):
+    """Per-call caching in `_resolve_roots` and single-pass reading in `collect`."""
+
+    SID = "e72080f1-e094-41a8-bcee-7378e1f24a72"
+
+    def test_resolve_roots_probes_each_query_once_per_repo_dir(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            repo = Path(temp) / "repo"
+            _git("init", "-q", str(repo))
+            candidates = {str(repo / f"file-{i}.txt") for i in range(20)}
+            with mock.patch.object(dss, "_git_path", wraps=dss._git_path) as spy:
+                roots, unresolved = dss._resolve_roots(candidates)
+        self.assertEqual(roots, {str(repo.resolve())})
+        self.assertEqual(unresolved, set())
+        counts = Counter((call.args[0], call.args[1:]) for call in spy.call_args_list)
+        self.assertTrue(counts)
+        self.assertTrue(
+            all(count == 1 for count in counts.values()),
+            f"expected one _git_path call per unique query: {counts}",
+        )
+
+    def test_collect_reads_each_transcript_once(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            repo = root / "repo"
+            _git("init", "-q", str(repo))
+            main = _write(
+                root / f"{self.SID}.jsonl",
+                [
+                    {
+                        "timestamp": "2026-10-18T09:00:00Z",
+                        "message": {"content": "start"},
+                    }
+                ],
+            )
+            agents = root / self.SID / "subagents"
+            agents.mkdir(parents=True)
+            events = _bash_events(
+                [f"git -C {repo} status", "gh pr create -R o/r --fill"]
+            )
+            events[3]["message"]["content"][0]["content"] = (
+                "https://github.com/o/r/pull/9"
+            )
+            sub = _write(agents / "agent-a1.jsonl", events)
+            with mock.patch.object(dss, "iter_events", wraps=dss.iter_events) as spy:
+                scope = dss.collect(main)
+        counts = Counter(call.args[0].resolve() for call in spy.call_args_list)
+        self.assertEqual(counts, {main.resolve(): 1, sub.resolve(): 1})
+        self.assertEqual(scope["repositories"], [str(repo.resolve())])
+        self.assertEqual(scope["commands_scanned"], 2)
+        self.assertEqual(
+            [(a["url"], a["origin"]) for a in scope["artefacts"]],
+            [("https://github.com/o/r/pull/9", "created")],
+        )
 
 
 if __name__ == "__main__":

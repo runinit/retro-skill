@@ -57,26 +57,29 @@ import json
 import os
 import re
 import shlex
-import subprocess
 import sys
-from datetime import UTC, datetime
+from collections.abc import Iterable
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote as unquote_url
 
 # The tests load this script by path, so its directory is not on sys.path there.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from retro_common import (
+    GIT_LOCATION_VARS,  # noqa: F401
+    REQUEST_LOG_TYPES,  # noqa: F401
+    bare_project,
+    git_lines,
+    is_request_log,
+    parse_iso_utc,
+    result_text,
+)
 from sibling_loader import AdapterRefusal, load_sibling, normalize_native_rows
 
-
-def _load_sibling(filename: str):
-    """A sibling script, loaded by path: its name is hyphenated like ours."""
-    return load_sibling(__file__, filename)
-
-
-_masking = _load_sibling("mask-secrets.py")
+_masking = load_sibling(__file__, "mask-secrets.py")
 mask, squeeze = _masking.mask, _masking.squeeze
-fill_nested_result = _load_sibling("transcript-results.py").fill_nested_result
+fill_nested_result = load_sibling(__file__, "transcript-results.py").fill_nested_result
 
 try:
     import tree_sitter_bash
@@ -361,7 +364,10 @@ def unquote(value: str) -> str:
     return value
 
 
-def repo_root(path: Path) -> Path | None:
+def repo_root(
+    path: Path,
+    git_cache: dict[tuple[Path, tuple[str, ...]], Path | None] | None = None,
+) -> Path | None:
     """The repository a path belongs to, or None.
 
     Resolved with git rather than by looking for a `.git` entry: `~/p` uses
@@ -386,58 +392,50 @@ def repo_root(path: Path) -> Path | None:
         probe = probe.parent
     if not probe.is_dir():
         return None
-    top = _git_path(probe, "--show-toplevel")
-    project = _bare_project(probe)
+    top = _git_path(probe, "--show-toplevel", git_cache=git_cache)
+    project = _bare_project(probe, git_cache=git_cache)
     if project is not None:
         if top is not None and project.resolve() in top.resolve().parents:
             return top
         return (project / ".bare").resolve()
     if top is not None:
         return top
-    if _git_path(probe, "--is-bare-repository") == Path("true"):
-        return _git_path(probe, "--path-format=absolute", "--git-dir")
+    if _git_path(probe, "--is-bare-repository", git_cache=git_cache) == Path("true"):
+        return _git_path(
+            probe, "--path-format=absolute", "--git-dir", git_cache=git_cache
+        )
     return None
 
 
-def _bare_project(directory: Path) -> Path | None:
+def _bare_project(
+    directory: Path,
+    git_cache: dict[tuple[Path, tuple[str, ...]], Path | None] | None = None,
+) -> Path | None:
     """The nearest directory at or above `directory` that holds a bare
     repository named `.bare`, or None."""
-    for candidate in (directory, *directory.parents):
-        bare = candidate / ".bare"
-        if bare.is_dir() and _git_path(bare, "--is-bare-repository") == Path("true"):
-            return candidate
-    return None
+    return bare_project(
+        directory,
+        lambda bare: (
+            _git_path(bare, "--is-bare-repository", git_cache=git_cache) == Path("true")
+        ),
+    )
 
 
-# Variables that choose the repository ahead of `-C`: set by a git hook or by
-# the caller's shell, they would make every probe answer for that repository.
-GIT_LOCATION_VARS = frozenset(
-    {
-        "GIT_DIR",
-        "GIT_WORK_TREE",
-        "GIT_COMMON_DIR",
-        "GIT_INDEX_FILE",
-        "GIT_OBJECT_DIRECTORY",
-    }
-)
-
-
-def _git_path(directory: Path, *query: str) -> Path | None:
+def _git_path(
+    directory: Path,
+    *query: str,
+    git_cache: dict[tuple[Path, tuple[str, ...]], Path | None] | None = None,
+) -> Path | None:
     """One `git rev-parse` answer for a directory, or None."""
-    env = {k: v for k, v in os.environ.items() if k not in GIT_LOCATION_VARS}
-    try:
-        out = subprocess.run(
-            ["git", "-C", str(directory), "rev-parse", *query],
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=False,  # a non-repository path is an ordinary answer here
-            env=env,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    answer = out.stdout.strip()
-    return Path(answer) if out.returncode == 0 and answer else None
+    key = (directory, query)
+    if git_cache is not None and key in git_cache:
+        return git_cache[key]
+    lines = git_lines(directory, "rev-parse", *query)
+    answer = "\n".join(lines).strip() if lines is not None else ""
+    result = Path(answer) if answer else None
+    if git_cache is not None:
+        git_cache[key] = result
+    return result
 
 
 def iter_events(path: Path):
@@ -479,14 +477,7 @@ def iter_events(path: Path):
         yield fill_nested_result(event)
 
 
-#: Event types that log what the harness sent to the API, not the conversation.
-REQUEST_LOG_TYPES = frozenset({"api-request", "api-request-blob"})
-
-
-def _is_request_log(ev: dict) -> bool:
-    # `type` can be any JSON value; an unhashable one is simply not a log type.
-    kind = ev.get("type")
-    return isinstance(kind, str) and kind in REQUEST_LOG_TYPES
+_is_request_log = is_request_log
 
 
 def _message(event: dict[str, Any]) -> dict[str, Any]:
@@ -520,8 +511,8 @@ def _day_of(event: dict[str, Any]) -> str | None:
     return stamp[:10] if isinstance(stamp, str) and len(stamp) >= 10 else None
 
 
-def _read_transcript(
-    transcript: Path,
+def _read_events(
+    events: Iterable[dict[str, Any]],
 ) -> tuple[list[tuple[str, str | None]], set[str], set[str]]:
     """The Bash commands with the directory each ran in, the absolute file
     paths, and the days.
@@ -533,7 +524,7 @@ def _read_transcript(
     commands: list[tuple[str, str | None]] = []
     file_paths: set[str] = set()
     days: set[str] = set()
-    for event in iter_events(transcript):
+    for event in events:
         day = _day_of(event)
         if day:
             days.add(day)
@@ -545,6 +536,12 @@ def _read_transcript(
                 commands.append((command, cwd))
             file_paths |= _absolute_paths(payload)
     return commands, file_paths, days
+
+
+def _read_transcript(
+    transcript: Path,
+) -> tuple[list[tuple[str, str | None]], set[str], set[str]]:
+    return _read_events(iter_events(transcript))
 
 
 def _word(shell: _Shell, node) -> str:
@@ -847,6 +844,8 @@ def _resolve_roots(candidates: set[str]) -> tuple[set[str], set[str]]:
     """Split candidate paths into repository roots and what stayed unresolved."""
     roots: set[str] = set()
     unresolved: set[str] = set()
+    dir_cache: dict[Path, Path | None] = {}
+    git_cache: dict[tuple[Path, tuple[str, ...]], Path | None] = {}
     for raw in candidates:
         # A path built from a shell variable, or a relative path whose base
         # the transcript does not name, cannot be resolved without running the
@@ -855,7 +854,13 @@ def _resolve_roots(candidates: set[str]) -> tuple[set[str], set[str]]:
         if "$" in raw or "`" in raw or not raw.startswith("/"):
             unresolved.add(raw)
             continue
-        root = repo_root(Path(raw))
+        path = Path(raw)
+        probe = path if path.is_dir() else path.parent
+        while not probe.is_dir() and probe != probe.parent:
+            probe = probe.parent
+        if probe not in dir_cache:
+            dir_cache[probe] = repo_root(probe, git_cache=git_cache)
+        root = dir_cache[probe]
         if root is not None:
             roots.add(str(root))
         else:
@@ -2058,16 +2063,7 @@ def _mcp_write_artefacts(
 
 
 def _result_text(block: dict[str, Any]) -> str:
-    content = block.get("content")
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        return "\n".join(
-            part["text"]
-            for part in content
-            if isinstance(part, dict) and isinstance(part.get("text"), str)
-        )
-    return ""
+    return result_text(block, sep="\n", strict_text=True)
 
 
 def tickets_in(text: str) -> set[str]:
@@ -2181,14 +2177,7 @@ class _ArtefactScan:
 def event_time(event: dict[str, Any]) -> datetime | None:
     """The event's top-level `timestamp`, or None when it has none or it is
     not ISO 8601. A time without an offset is taken as UTC."""
-    stamp = event.get("timestamp")
-    if not isinstance(stamp, str):
-        return None
-    try:
-        moment = datetime.fromisoformat(stamp.strip())
-    except ValueError:
-        return None
-    return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
+    return parse_iso_utc(event.get("timestamp"))
 
 
 def _before(event: dict[str, Any], cutoff: datetime | None) -> bool:
@@ -2214,23 +2203,15 @@ def _registers_calls_only(scan: _ArtefactScan, event: dict[str, Any]) -> None:
             scan.pending.pop(block.get("tool_use_id", ""), None)
 
 
-def collect_artefacts(
-    transcript: Path, gitlab_host: str = "", scan_since: datetime | None = None
+def _collect_artefacts_from_events(
+    events: Iterable[dict[str, Any]],
+    context: str,
+    gitlab_host: str = "",
+    scan_since: datetime | None = None,
 ) -> dict[str, Any]:
-    """Native artifacts plus unassigned, context-preserving reference hints.
-
-    `origin` says how much the transcript supports the link: `created` (the
-    command's own output printed the URL), `acted` (a write command named it),
-    `mentioned` (a URL appeared somewhere, which includes documentation
-    placeholders such as `OWNER/REPO` — a reader weighs those, a fetch skips them).
-
-    With `scan_since`, an event whose timestamp is older is not read
-    (`events_before_scan_since` counts them). Each line is checked on its own:
-    timestamps in a transcript are not in order.
-    """
-    scan = _ArtefactScan(gitlab_host, transcript.resolve().as_uri())
+    scan = _ArtefactScan(gitlab_host, context)
     before = 0
-    for event in iter_events(transcript):
+    for event in events:
         if _before(event, scan_since):
             before += 1
             _registers_calls_only(scan, event)
@@ -2252,6 +2233,25 @@ def collect_artefacts(
         "review_thread_writes": scan.review_thread_writes,
         "events_before_scan_since": before,
     }
+
+
+def collect_artefacts(
+    transcript: Path, gitlab_host: str = "", scan_since: datetime | None = None
+) -> dict[str, Any]:
+    """Native artifacts plus unassigned, context-preserving reference hints.
+
+    `origin` says how much the transcript supports the link: `created` (the
+    command's own output printed the URL), `acted` (a write command named it),
+    `mentioned` (a URL appeared somewhere, which includes documentation
+    placeholders such as `OWNER/REPO` — a reader weighs those, a fetch skips them).
+
+    With `scan_since`, an event whose timestamp is older is not read
+    (`events_before_scan_since` counts them). Each line is checked on its own:
+    timestamps in a transcript are not in order.
+    """
+    return _collect_artefacts_from_events(
+        iter_events(transcript), transcript.resolve().as_uri(), gitlab_host, scan_since
+    )
 
 
 SESSION_ID_RE = re.compile(
@@ -2375,6 +2375,32 @@ def _written_before(path: Path, cutoff: datetime) -> bool:
     return path.stat().st_mtime < cutoff.timestamp()
 
 
+def _merge_artefacts(parts: Iterable[dict[str, Any]]) -> dict[str, Any]:
+    by_url: dict[str, dict[str, Any]] = {}
+    tickets: set[str] = set()
+    reference_candidates: list[dict[str, str]] = []
+    unresolved: list[str] = []
+    review_thread_writes: list[dict[str, Any]] = []
+    for data in parts:
+        for item in data["artefacts"]:
+            have = by_url.get(item["url"])
+            if not have or ORIGIN_RANK[item["origin"]] > ORIGIN_RANK[have["origin"]]:
+                by_url[item["url"]] = item
+        tickets |= set(data["tickets"])
+        reference_candidates += data["reference_candidates"]
+        unresolved += data["unresolved_forge_commands"]
+        review_thread_writes += data["review_thread_writes"]
+    return {
+        "artefacts": sorted(
+            by_url.values(), key=lambda a: (-ORIGIN_RANK[a["origin"]], a["url"])
+        ),
+        "tickets": sorted(tickets),
+        "reference_candidates": reference_candidates,
+        "unresolved_forge_commands": unresolved,
+        "review_thread_writes": review_thread_writes,
+    }
+
+
 def scan_transcripts(
     paths: list[Path], gitlab_host: str, scan_since: datetime | None = None
 ) -> dict[str, Any]:
@@ -2387,36 +2413,24 @@ def scan_transcripts(
     opened (`transcripts_before_scan_since`), and every other transcript is
     read from its events at or after it. The main transcript (`paths[0]`) is
     always read. `transcripts_read` lists the files read, main first."""
-    by_url: dict[str, dict[str, Any]] = {}
-    merged: dict[str, Any] = {
-        "tickets": set(),
-        "reference_candidates": [],
-        "unresolved_forge_commands": [],
-        "review_thread_writes": [],
-        "transcripts_read": [],
-        "transcripts_before_scan_since": [],
-        "events_before_scan_since": 0,
-    }
+    transcripts_read: list[Path] = []
+    transcripts_before_scan_since: list[Path] = []
+    events_before_scan_since = 0
+    parts: list[dict[str, Any]] = []
     for index, path in enumerate(paths):
         if index and scan_since is not None and _written_before(path, scan_since):
-            merged["transcripts_before_scan_since"].append(path)
+            transcripts_before_scan_since.append(path)
             continue
-        merged["transcripts_read"].append(path)
+        transcripts_read.append(path)
         data = collect_artefacts(path, gitlab_host, scan_since)
-        merged["events_before_scan_since"] += data["events_before_scan_since"]
-        for item in data["artefacts"]:
-            have = by_url.get(item["url"])
-            if not have or ORIGIN_RANK[item["origin"]] > ORIGIN_RANK[have["origin"]]:
-                by_url[item["url"]] = item
-        merged["tickets"] |= set(data["tickets"])
-        merged["reference_candidates"] += data["reference_candidates"]
-        merged["unresolved_forge_commands"] += data["unresolved_forge_commands"]
-        merged["review_thread_writes"] += data["review_thread_writes"]
-    merged["tickets"] = sorted(merged["tickets"])
-    merged["artefacts"] = sorted(
-        by_url.values(), key=lambda a: (-ORIGIN_RANK[a["origin"]], a["url"])
-    )
-    return merged
+        events_before_scan_since += data["events_before_scan_since"]
+        parts.append(data)
+    return {
+        **_merge_artefacts(parts),
+        "transcripts_read": transcripts_read,
+        "transcripts_before_scan_since": transcripts_before_scan_since,
+        "events_before_scan_since": events_before_scan_since,
+    }
 
 
 _DELEGATE_CHILD_ID_RE = re.compile(r'"child_?[tT]hread_?[iI]d"\s*:\s*"([^"]+)"')
@@ -2484,6 +2498,34 @@ def _record_delegate_children(
                 child_threads.append(child_id)
 
 
+def _transcript_contents_from_events(
+    events: Iterable[dict[str, Any]], transcript_name: str
+) -> list[str]:
+    seen = recognized = 0
+    child_threads: list[str] = []
+    delegate_ids: set[str] = set()
+    for event in events:
+        seen += 1
+        # Every reader here takes its text from `message`; a native rollout
+        # (`payload`) or an unknown format carries none.
+        message = event.get("message")
+        if isinstance(message, dict):
+            recognized += 1
+            _record_delegate_children(message, delegate_ids, child_threads)
+        child = event.get("retro_child")
+        if event.get("subtype") == "subagent" and isinstance(child, dict):
+            child_id = child.get("child_thread_id")
+            if isinstance(child_id, str) and child_id not in child_threads:
+                child_threads.append(child_id)
+    if seen and not recognized:
+        raise ValueError(
+            f"{transcript_name} holds no message envelope this script"
+            " can read (a native rollout or an unknown format); convert it with"
+            " its transcript adapter first"
+        )
+    return child_threads
+
+
 def transcript_contents(transcript: Path) -> list[str]:
     """The child threads a T3 or native transcript names, after checking that
     the file is a transcript at all.
@@ -2500,54 +2542,37 @@ def transcript_contents(transcript: Path) -> list[str]:
     and native parent transcripts record spawned children in `delegate_task`
     tool results. A child is a T3 thread of its own and is not in this file, so
     its ids are returned to be named as not read, never counted as covered."""
-    seen = recognized = 0
-    child_threads: list[str] = []
-    delegate_ids: set[str] = set()
-    for event in iter_events(transcript):
-        seen += 1
-        # Every reader here takes its text from `message`; a native rollout
-        # (`payload`) or an unknown format carries none.
-        message = event.get("message")
-        if isinstance(message, dict):
-            recognized += 1
-            _record_delegate_children(message, delegate_ids, child_threads)
-        child = event.get("retro_child")
-        if event.get("subtype") == "subagent" and isinstance(child, dict):
-            child_id = child.get("child_thread_id")
-            if isinstance(child_id, str) and child_id not in child_threads:
-                child_threads.append(child_id)
-    if seen and not recognized:
-        raise ValueError(
-            f"{transcript.name} holds no message envelope this script"
-            " can read (a native rollout or an unknown format); convert it with"
-            " its transcript adapter first"
-        )
-    return child_threads
+    return _transcript_contents_from_events(iter_events(transcript), transcript.name)
 
 
 def collect(transcript: Path, gitlab_host: str = "") -> dict[str, Any]:
     """The scope of the session `transcript` belongs to: its own events and
     every subagent's (`session_transcripts`)."""
-    child_threads = transcript_contents(transcript)
-    transcripts = session_transcripts(transcript)
-    commands: list[tuple[str, str | None]] = []
-    file_paths: set[str] = set()
-    days: set[str] = set()
-    for path in transcripts:
-        more, paths, dates = _read_transcript(path)
+    main_events = list(iter_events(transcript))
+    child_threads = _transcript_contents_from_events(main_events, transcript.name)
+    commands, file_paths, days = _read_events(main_events)
+    artefact_parts = [
+        _collect_artefacts_from_events(
+            main_events, transcript.resolve().as_uri(), gitlab_host
+        )
+    ]
+    del main_events
+    subagents = subagent_transcripts(transcript)
+    transcripts = [transcript, *subagents]
+    for path in subagents:
+        sub_events = list(iter_events(path))
+        more, paths, dates = _read_events(sub_events)
         commands += more
         file_paths |= paths
         days |= dates
+        artefact_parts.append(
+            _collect_artefacts_from_events(
+                sub_events, path.resolve().as_uri(), gitlab_host
+            )
+        )
     candidates, forges, tags = _scan_commands(commands)
     roots, unresolved = _resolve_roots(candidates | file_paths)
-    forge_artefacts = scan_transcripts(transcripts, gitlab_host)
-    # Without a scan cutoff every transcript is read; `transcripts` names them.
-    for key in (
-        "transcripts_read",
-        "transcripts_before_scan_since",
-        "events_before_scan_since",
-    ):
-        forge_artefacts.pop(key)
+    forge_artefacts = _merge_artefacts(artefact_parts)
 
     return {
         "transcript": str(transcript),
