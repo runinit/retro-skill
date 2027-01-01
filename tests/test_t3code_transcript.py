@@ -104,6 +104,31 @@ class RealActivityTest(unittest.TestCase):
             "ask",
         )
 
+    def test_runtime_info_and_workspace_folders_wrappers_are_stripped(self) -> None:
+        raw = (
+            "<USER_REQUEST>\n"
+            "$retro<runtime_info>In case you're asked: you are running in a generic harness.</runtime_info>\n"
+            "Use `t3_feedback` only when the user asks you to send T3 feedback.\n\n"
+            "<workspace_folders>\n"
+            "This project spans several folders.\n"
+            "- Your working directory: /path/to/repo\n"
+            "- .subrepo (Git repository): /path/to/repo/.subrepo\n"
+            "</workspace_folders>\n"
+            "</USER_REQUEST>\n"
+            "<ADDITIONAL_METADATA>\n"
+            "The current local time is: 2027-01-01T00:00:00-00:00.\n"
+            "</ADDITIONAL_METADATA>"
+        )
+        self.assertEqual(adapter._human_text(raw), "$retro")
+        self.assertEqual(adapter._typed_text(raw), "$retro")
+        prose = "mentioning <runtime_info> in prose"
+        self.assertEqual(adapter._human_text(prose), prose)
+        self.assertEqual(adapter._typed_text(prose), prose)
+        standalone_feedback = (
+            "Use `t3_feedback` only when the user asks you to send T3 feedback."
+        )
+        self.assertEqual(adapter._human_text(standalone_feedback), standalone_feedback)
+
     def test_exit_code_zero_wins_over_error_text(self) -> None:
         item = {"status": "completed", "exitCode": 0}
         self.assertFalse(adapter._is_error(item, "Error: a line grep found"))
