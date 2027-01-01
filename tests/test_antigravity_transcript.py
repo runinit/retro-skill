@@ -422,6 +422,78 @@ class SiblingWorkerDiscoveryTest(unittest.TestCase):
                 {a["url"] for a in scanned["artefacts"]},
             )
 
+    def test_discovers_all_subagents_when_non_spawn_tool_precedes_spawns(self):
+        scope = load_script("derive-session-scope.py")
+        parent_id = "11111111-1111-1111-1111-111111111111"
+        noise_id = "22222222-2222-2222-2222-222222222222"
+        sub1_id = "33333333-3333-3333-3333-333333333333"
+        sub2_id = "44444444-4444-4444-4444-444444444444"
+        sub3_id = "55555555-5555-5555-5555-555555555555"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            brain = Path(tmp) / "brain"
+            parent = brain / parent_id / ".system_generated/logs/transcript.jsonl"
+            logs = {}
+            for cid in (noise_id, sub1_id, sub2_id, sub3_id):
+                p = brain / cid / ".system_generated/logs/transcript.jsonl"
+                self._write_jsonl(
+                    p, [{"step_index": 0, "type": "USER_INPUT", "content": cid}]
+                )
+                logs[cid] = p
+
+            self._write_jsonl(
+                parent,
+                [
+                    {"step_index": 0, "type": "USER_INPUT", "content": "plan"},
+                    {
+                        "step_index": 1,
+                        "type": "PLANNER_RESPONSE",
+                        "tool_calls": [
+                            {"name": "update_steps", "args": {}},
+                            {"name": "invoke_subagent", "args": {"Role": "One"}},
+                            {"name": "invoke_subagent", "args": {"Role": "Two"}},
+                            {"name": "invoke_subagent", "args": {"Role": "Three"}},
+                        ],
+                    },
+                    {
+                        "step_index": 2,
+                        "type": "GENERIC",
+                        "status": "DONE",
+                        "content": f'OK {{"conversationId": "{noise_id}"}}',
+                    },
+                    {
+                        "step_index": 3,
+                        "type": "GENERIC",
+                        "status": "DONE",
+                        "content": json.dumps({"conversationId": sub1_id}),
+                    },
+                    {
+                        "step_index": 4,
+                        "type": "GENERIC",
+                        "status": "DONE",
+                        "content": json.dumps({"conversationId": sub2_id}),
+                    },
+                    {
+                        "step_index": 5,
+                        "type": "GENERIC",
+                        "status": "DONE",
+                        "content": json.dumps({"conversationId": sub3_id}),
+                    },
+                ],
+            )
+
+            found = scope.subagent_transcripts(parent)
+            self.assertEqual(
+                found,
+                sorted(
+                    [
+                        logs[sub1_id].resolve(),
+                        logs[sub2_id].resolve(),
+                        logs[sub3_id].resolve(),
+                    ]
+                ),
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
