@@ -2292,24 +2292,22 @@ def _antigravity_subagent_transcripts(session: Path) -> list[Path]:
         __file__, "antigravity-transcript.py"
     )._hydrate_truncated_rows(raw_rows, session)
     children: dict[Path, None] = {}
-    pending_spawn_results = 0
+    pending_spawn_flags: list[bool] = []
     for row in raw_rows:
         kind = row.get("type")
         if kind == "PLANNER_RESPONSE":
             tcs = row.get("tool_calls")
             if isinstance(tcs, list):
-                pending_spawn_results = sum(
-                    1
+                pending_spawn_flags = [
+                    isinstance(tc, dict) and tc.get("name") in _ANTIGRAVITY_SPAWN_TOOLS
                     for tc in tcs
-                    if isinstance(tc, dict)
-                    and tc.get("name") in _ANTIGRAVITY_SPAWN_TOOLS
-                )
+                ]
             else:
-                pending_spawn_results = 0
+                pending_spawn_flags = []
         elif kind == "GENERIC":
-            is_spawn_result = pending_spawn_results > 0
-            if pending_spawn_results > 0:
-                pending_spawn_results -= 1
+            is_spawn_result = (
+                pending_spawn_flags.pop(0) if pending_spawn_flags else False
+            )
             content = row.get("content")
             text = content if isinstance(content, str) else json.dumps(content or "")
             if not is_spawn_result and not (
