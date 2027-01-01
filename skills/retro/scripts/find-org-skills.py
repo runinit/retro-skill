@@ -83,6 +83,14 @@ except ImportError:  # pragma: no cover - only when loaded outside its directory
 
 
 CODEX_CLI_TIMEOUT_SECONDS = 5
+_GIT_ENV_STRIP = (
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_COMMON_DIR",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+)
+_USERINFO_RE = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]*://)[^/?#]*@")
 
 
 def _load_json(path: Path) -> Any | None:
@@ -569,6 +577,142 @@ def installed_search_dirs(
     return list(dict.fromkeys(p for p in candidates if p.is_dir()))
 
 
+def _clean_git_env(environ: Mapping[str, str]) -> dict[str, str]:
+    """Copy environ without git hook variables that outrank `git -C`."""
+    return {k: v for k, v in environ.items() if k not in _GIT_ENV_STRIP}
+
+
+def _strip_userinfo(url: str) -> str:
+    """Remove any embedded userinfo (e.g. token) from a URL's authority."""
+    return _USERINFO_RE.sub(r"\1", url)
+
+
+def _find_plugin_root(skill_root: Path) -> Path | None:
+    """Walk up from skill_root looking for .claude-plugin/, composer.json, or .git."""
+    current = skill_root
+    while current.parent != current:
+        if (
+            (current / ".claude-plugin").is_dir()
+            or (current / "composer.json").is_file()
+            or (current / ".git").exists()
+        ):
+            return current
+        current = current.parent
+    return None
+
+
+def _git_remote_origin(root: Path, git_env: dict[str, str]) -> str:
+    """Return remote.origin.url if root holds a git repo/worktree, else ''."""
+    if not (root / ".git").exists():
+        return ""
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(root), "config", "--get", "remote.origin.url"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=CODEX_CLI_TIMEOUT_SECONDS,
+            env=git_env,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return result.stdout.strip() if result.returncode == 0 else ""
+
+
+def _extract_repo_url(
+    skill_dir: Path, plugin_root: Path, environ: Mapping[str, str]
+) -> str:
+    """Find a skill's source repo URL from plugin metadata or git remote."""
+    resolved_root = skill_dir.resolve()
+    real_plugin_root = _find_plugin_root(resolved_root) or plugin_root
+
+    plugin_json = _load_json(real_plugin_root / ".claude-plugin" / "plugin.json")
+    if isinstance(plugin_json, dict):
+        repo = plugin_json.get("repository")
+        if isinstance(repo, str) and repo:
+            return _strip_userinfo(repo.strip())
+
+    composer_json = _load_json(real_plugin_root / "composer.json")
+    if isinstance(composer_json, dict):
+        support = composer_json.get("support")
+        source = support.get("source") if isinstance(support, dict) else None
+        url = (
+            source
+            if isinstance(source, str) and source
+            else composer_json.get("homepage")
+        )
+        if isinstance(url, str) and url:
+            return _strip_userinfo(url.strip())
+
+    git_env = _clean_git_env(environ)
+    for root in (resolved_root, real_plugin_root):
+        url = _git_remote_origin(root, git_env)
+        if url:
+            return _strip_userinfo(url)
+    return ""
+
+
+def collect_installed_details(
+    host: str,
+    user_home: Path,
+    project_root: Path | None = None,
+    environ: Mapping[str, str] | None = None,
+    claude_home: Path | None = None,
+    codex_home: Path | None = None,
+) -> list[dict[str, str]]:
+    """Collect installed skills as {name, path, description, repo_url} dicts."""
+    env = {} if environ is None else environ
+    if host == "auto":
+        host = detect_host(
+            env,
+            claude_home_given=claude_home is not None or bool(env.get("CLAUDE_HOME")),
+            codex_home_given=codex_home is not None,
+        )
+    dedupe = host != "claude"
+    seen: set[str] = set()
+    rows: list[dict[str, str]] = []
+    for base in installed_search_dirs(
+        host,
+        user_home,
+        project_root=project_root,
+        environ=env,
+        claude_home=claude_home,
+        codex_home=codex_home,
+    ):
+        try:
+            entries = sorted(base.iterdir())
+        except OSError:
+            continue
+        is_plugin_cache = "/plugins/cache/" in base.as_posix()
+        for skill_dir in entries:
+            if skill_dir.name.startswith(".") or not skill_dir.is_dir():
+                continue
+            skill_md = skill_dir / "SKILL.md"
+            if not skill_md.is_file():
+                continue
+            if dedupe:
+                real = os.path.realpath(skill_md)
+                if real in seen:
+                    continue
+            try:
+                text = skill_md.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            if dedupe:
+                seen.add(real)
+            plugin_root = base.parent if is_plugin_cache else skill_dir
+            rows.append(
+                {
+                    "name": skill_dir.name,
+                    "path": str(skill_dir),
+                    "description": _frontmatter(text).get("description", ""),
+                    "repo_url": _extract_repo_url(skill_dir, plugin_root, env),
+                }
+            )
+    return rows
+
+
 def collect_codex(
     codex_home: Path,
     plugins: dict[str, Any],
@@ -624,59 +768,21 @@ def collect_t3(
     )
 
 
-def _collect_codex(
+def _text(value: Any) -> str:
+    # CLI output is third-party data: a JSON null or a number in a text
+    # field must not reach the sort below, where it would raise TypeError.
+    return value if isinstance(value, str) else ""
+
+
+def _plugin_skill_entries(
     codex_home: Path,
     plugins: dict[str, Any],
-    user_home: Path,
-    coverage: str,
     marketplace: str,
-    skill_roots: tuple[tuple[Path, tuple[str, ...]], ...],
-) -> list[dict[str, Any]]:
-    out: list[dict[str, Any]] = []
-    seen: set[Path] = set()
-
-    def text(value: Any) -> str:
-        # CLI output is third-party data: a JSON null or a number in a text
-        # field must not reach the sort below, where it would raise TypeError.
-        return value if isinstance(value, str) else ""
-
-    def add(
-        path: Path, plugin: dict[str, Any] | None = None, bare: bool = True
-    ) -> None:
-        resolved = path.resolve()
-        if resolved in seen:
-            return
-        try:
-            fm = _frontmatter(path.read_text(encoding="utf-8", errors="replace"))
-        except OSError:
-            return
-        seen.add(resolved)
-        skill = text(fm.get("name")) or path.parent.name
-        plugin = plugin or {}
-        name = text(plugin.get("name"))
-        out.append(
-            {
-                # As in `collect`: a multi-skill plugin qualifies every skill,
-                # including the one named like the plugin.
-                "name": f"{name}:{skill}"
-                if name and not (bare and name == skill)
-                else skill,
-                "plugin": name,
-                "skill": skill,
-                "description": text(fm.get("description")),
-                "description_source": "skill",
-                "catalogue_description": text(plugin.get("description")),
-                "repo_url": _repo_url(plugin.get("source")),
-                "marketplace": text(plugin.get("marketplaceName")) or marketplace,
-                "category": text(plugin.get("category")),
-                "installed": plugin.get("installed", True),
-                "path": str(path),
-                "coverage": coverage,
-            }
-        )
-
-    # Plugins first: a plugin skill that also sits in a standalone root keeps
-    # its plugin label, and the standalone pass skips it by resolved path.
+    coverage: str,
+) -> tuple[list[tuple[Path, dict[str, Any], bool]], list[dict[str, Any]]]:
+    """Resolve installed and available Codex plugin skills and catalogue fallbacks."""
+    skill_files: list[tuple[Path, dict[str, Any], bool]] = []
+    catalogue_entries: list[dict[str, Any]] = []
     for group in ("installed", "available"):
         for entry in plugins.get(group, []):
             if not isinstance(entry, dict) or (
@@ -704,24 +810,81 @@ def _collect_codex(
                 _skill_files(base, (".codex-plugin", ".claude-plugin")) if base else []
             )
             for path in files:
-                add(path, entry, bare=len(files) == 1)
+                skill_files.append((path, entry, len(files) == 1))
             if not files:
-                out.append(
+                catalogue_entries.append(
                     {
-                        "name": text(entry.get("name")),
-                        "plugin": text(entry.get("name")),
+                        "name": _text(entry.get("name")),
+                        "plugin": _text(entry.get("name")),
                         "skill": "",
-                        "description": text(entry.get("description")),
+                        "description": _text(entry.get("description")),
                         "description_source": "catalogue",
-                        "catalogue_description": text(entry.get("description")),
+                        "catalogue_description": _text(entry.get("description")),
                         "repo_url": _repo_url(source),
-                        "marketplace": text(entry.get("marketplaceName"))
+                        "marketplace": _text(entry.get("marketplaceName"))
                         or marketplace,
-                        "category": text(entry.get("category")),
+                        "category": _text(entry.get("category")),
                         "installed": entry["installed"],
                         "coverage": coverage,
                     }
                 )
+    return skill_files, catalogue_entries
+
+
+def _collect_codex(
+    codex_home: Path,
+    plugins: dict[str, Any],
+    user_home: Path,
+    coverage: str,
+    marketplace: str,
+    skill_roots: tuple[tuple[Path, tuple[str, ...]], ...],
+) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    seen: set[Path] = set()
+
+    def add(
+        path: Path, plugin: dict[str, Any] | None = None, bare: bool = True
+    ) -> None:
+        resolved = path.resolve()
+        if resolved in seen:
+            return
+        try:
+            fm = _frontmatter(path.read_text(encoding="utf-8", errors="replace"))
+        except OSError:
+            return
+        seen.add(resolved)
+        skill = _text(fm.get("name")) or path.parent.name
+        plugin = plugin or {}
+        name = _text(plugin.get("name"))
+        out.append(
+            {
+                # As in `collect`: a multi-skill plugin qualifies every skill,
+                # including the one named like the plugin.
+                "name": f"{name}:{skill}"
+                if name and not (bare and name == skill)
+                else skill,
+                "plugin": name,
+                "skill": skill,
+                "description": _text(fm.get("description")),
+                "description_source": "skill",
+                "catalogue_description": _text(plugin.get("description")),
+                "repo_url": _repo_url(plugin.get("source")),
+                "marketplace": _text(plugin.get("marketplaceName")) or marketplace,
+                "category": _text(plugin.get("category")),
+                "installed": plugin.get("installed", True),
+                "path": str(path),
+                "coverage": coverage,
+            }
+        )
+
+    # Plugins first: a plugin skill that also sits in a standalone root keeps
+    # its plugin label, and the standalone pass skips it by resolved path.
+    plugin_files, catalogue_entries = _plugin_skill_entries(
+        codex_home, plugins, marketplace, coverage
+    )
+    for path, entry, bare in plugin_files:
+        add(path, entry, bare=bare)
+    out.extend(catalogue_entries)
     # One level deep, as the Claude reader reads `skills/*/SKILL.md`: a skill
     # may ship a SKILL.md template in its own assets, which is not a skill.
     for root, patterns in skill_roots:
@@ -788,8 +951,21 @@ def main() -> int:
     parser.add_argument("--claude-home", type=Path)
     parser.add_argument("--codex-home", type=Path)
     parser.add_argument("--project", type=Path, default=None)
+    parser.add_argument("--installed-details", action="store_true")
     parser.add_argument("--output-format", choices=["json", "text"], default="json")
     args = parser.parse_args()
+
+    if args.installed_details:
+        skills = collect_installed_details(
+            args.host,
+            Path.home(),
+            project_root=args.project,
+            environ=os.environ,
+            claude_home=args.claude_home,
+            codex_home=args.codex_home,
+        )
+        print(json.dumps(skills, indent=2, ensure_ascii=False))
+        return 0
 
     host = args.host
     if host == "auto":

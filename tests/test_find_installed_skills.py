@@ -152,19 +152,66 @@ class FindInstalledSkillsTest(unittest.TestCase):
         skills = {s["name"]: s for s in json.loads(hooked.stdout)}
         self.assertEqual(skills["plain"]["repo_url"], url)
 
-    def test_missing_jq_is_an_error_not_an_empty_list(self):
+    def test_missing_uv_is_an_error_not_an_empty_list(self):
         """`[]` with exit 0 would read as "no skills installed"."""
         bin_dir = self.home / "bin"
         bin_dir.mkdir()
-        for tool in ("bash", "dirname", "basename", "readlink", "uv", "git"):
+        for tool in ("bash", "dirname", "git"):
             found = shutil.which(tool)
             if found is None:
                 self.fail(tool)
             (bin_dir / tool).symlink_to(found)
         result = self._run(path=str(bin_dir))
         self.assertEqual(result.returncode, 2, result.stdout)
-        self.assertIn("jq is required", result.stderr)
+        self.assertIn("uv is required", result.stderr)
         self.assertEqual(result.stdout, "")
+
+    def test_repo_url_from_plugin_json_and_composer_json(self):
+        plugin_root = self.home / "plugins" / "cache" / "mp" / "plug" / "1.0.0"
+        (plugin_root / ".claude-plugin").mkdir(parents=True)
+        (plugin_root / ".claude-plugin" / "plugin.json").write_text(
+            json.dumps(
+                {"repository": "https://user:secret@github.com/acme/plugin.git"}
+            ),
+            encoding="utf-8",
+        )
+        _write_skill(plugin_root / "skills", "from-plugin", "Plugin skill")
+
+        composer_root = self.home / "plugins" / "cache" / "mp" / "comp" / "1.0.0"
+        composer_root.mkdir(parents=True)
+        (composer_root / "composer.json").write_text(
+            json.dumps(
+                {
+                    "support": {"source": "https://github.com/acme/composer-src.git"},
+                    "homepage": "https://example.com/ignored",
+                }
+            ),
+            encoding="utf-8",
+        )
+        _write_skill(composer_root / "skills", "from-composer", "Composer skill")
+
+        homepage_root = self.home / "plugins" / "cache" / "mp" / "home" / "1.0.0"
+        homepage_root.mkdir(parents=True)
+        (homepage_root / "composer.json").write_text(
+            json.dumps({"homepage": "https://example.com/homepage"}),
+            encoding="utf-8",
+        )
+        _write_skill(homepage_root / "skills", "from-homepage", "Homepage skill")
+
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("secret", result.stdout)
+        skills = {s["name"]: s for s in json.loads(result.stdout)}
+        self.assertEqual(
+            skills["from-plugin"]["repo_url"], "https://github.com/acme/plugin.git"
+        )
+        self.assertEqual(
+            skills["from-composer"]["repo_url"],
+            "https://github.com/acme/composer-src.git",
+        )
+        self.assertEqual(
+            skills["from-homepage"]["repo_url"], "https://example.com/homepage"
+        )
 
     def test_explicit_claude_home_wins_over_outer_host_markers(self):
         result = self._run(

@@ -135,16 +135,10 @@ SHELL_FLAGS = {"-c", "-lc", "-ic", "-lic", "-Command"}
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from sibling_loader import load_sibling
 
-
-def _load_sibling(filename: str):
-    """A sibling script, loaded by path: its name is hyphenated like ours."""
-    return load_sibling(__file__, filename)
-
-
 #: The patch-header parser and result shape of the opencode adapter: Codex's
 #: patch format is the one opencode 1.x adopted.
-_opencode = _load_sibling("opencode-transcript.py")
-_metrics = _load_sibling("collect-session-metrics.py")
+_opencode = load_sibling(__file__, "opencode-transcript.py")
+_metrics = load_sibling(__file__, "collect-session-metrics.py")
 
 
 def _skip_literal(source: str, index: int) -> int:
@@ -734,89 +728,63 @@ def is_codex_rows(rows: list[dict[str, Any]]) -> bool:
     return has_codex
 
 
-def normalize_events(
-    rows: list[dict[str, Any]],
-    source_path: Path | None = None,
-    token: str | None = None,
-) -> list[dict[str, Any]]:
-    """Convert Codex rollout rows into Claude-shaped event dicts."""
-    # A line that is valid JSON but no object is no Codex record.
-    rows = [row for row in rows if isinstance(row, dict)]
-    events: list[dict[str, Any]] = []
-    human_texts = _human_record_texts(rows)
-    human_seen: list[str] = []
-    calls_seen: list[str] = []
-    rendered = 0
-    computed = 0
-    directory: str | None = None
-    #: call_id of each open wrapper -> its state; the output row closes it.
-    wrappers: dict[str, dict[str, Any]] = {}
-    #: Every open wrapper, newest last; `_item_wrapper` picks an item's wrapper.
-    open_wrappers: list[dict[str, Any]] = []
-    #: ids of direct calls, which a later wrapper must not take over.
-    direct_ids: set[str] = set()
+class _Normalizer:
+    """Stateful conversion of Codex rollout records into Claude-shaped events."""
 
-    def close(wrapper: dict[str, Any], output: dict[str, Any] | None) -> None:
-        nonlocal rendered, computed, open_wrappers
-        open_wrappers = [w for w in open_wrappers if w is not wrapper]
+    def __init__(self, human_texts: set[str]) -> None:
+        self.events: list[Any] = []
+        self.human_texts = human_texts
+        self.human_seen: list[str] = []
+        self.calls_seen: list[str] = []
+        self.rendered = 0
+        self.computed = 0
+        self.directory: str | None = None
+        #: call_id of each open wrapper -> its state; the output row closes it.
+        self.wrappers: dict[str, dict[str, Any]] = {}
+        #: Every open wrapper, newest last; `_item_wrapper` picks an item's wrapper.
+        self.open_wrappers: list[dict[str, Any]] = []
+        #: ids of direct calls, which a later wrapper must not take over.
+        self.direct_ids: set[str] = set()
+
+    def close_wrapper(
+        self, wrapper: dict[str, Any], output: dict[str, Any] | None
+    ) -> None:
+        self.open_wrappers = [w for w in self.open_wrappers if w is not wrapper]
         done, skipped = _close_wrapper(wrapper, output)
-        rendered += done
-        computed += skipped
+        self.rendered += done
+        self.computed += skipped
 
-    for row in rows:
-        kind = row.get("type")
-        payload = row.get("payload")
-        if not isinstance(payload, dict):
-            continue
-        timestamp = row.get("timestamp")
-        if kind in ("session_meta", "turn_context"):
-            if kind == "session_meta":
-                _refuse_subagent(payload)
-            cwd = payload.get("cwd")
-            directory = cwd if isinstance(cwd, str) and cwd else directory
-            continue
-        if kind == "event_msg" and payload.get("type") == "item_completed":
-            executed = payload.get("item")
-            if (
-                open_wrappers
-                and isinstance(executed, dict)
-                and executed.get("type") in ("CommandExecution", "FileChange")
-            ):
-                wrapper = _item_wrapper(executed, open_wrappers)
-                wrapper["items"].extend(
-                    _execution_events(
-                        executed, timestamp, wrapper["message_id"], directory
-                    )
-                )
-            continue
-        if kind != "response_item":
-            continue
+    def _close_unregistered_wrappers(self) -> None:
         # A wrapper no output row can close (its call_id is unusable or was
         # taken by a direct call) ends at the next response row, so items that
         # follow it are not attached to it.
-        registered = {id(w) for w in wrappers.values()}
-        for wrapper in [w for w in open_wrappers if id(w) not in registered]:
-            close(wrapper, None)
+        registered = {id(w) for w in self.wrappers.values()}
+        for wrapper in [w for w in self.open_wrappers if id(w) not in registered]:
+            self.close_wrapper(wrapper, None)
+
+    def _handle_response_item(self, payload: dict[str, Any], timestamp: Any) -> None:
         item = payload.get("type")
         if item == "message":
-            event = _message_event(payload, timestamp, human_texts)
+            event = _message_event(payload, timestamp, self.human_texts)
             if event:
-                events.append(event)
+                self.events.append(event)
                 if event["type"] == "user" and not event["isMeta"]:
-                    human_seen.extend(b["text"] for b in event["message"]["content"])
+                    self.human_seen.extend(
+                        b["text"] for b in event["message"]["content"]
+                    )
         elif item == "custom_tool_call" and payload.get("name") == "exec":
-            calls_seen.append("exec")
-            wrapper = _new_wrapper(payload, timestamp, directory)
+            self.calls_seen.append("exec")
+            wrapper = _new_wrapper(payload, timestamp, self.directory)
             # The slot keeps the wrapper's calls at this position in the
             # session; it is filled when the wrapper closes.
-            events.append(wrapper["slot"])
-            open_wrappers.append(wrapper)
+            self.events.append(wrapper["slot"])
+            self.open_wrappers.append(wrapper)
             call_id = payload.get("call_id")
-            if isinstance(call_id, str) and call_id and call_id not in direct_ids:
-                wrappers[call_id] = wrapper
+            if isinstance(call_id, str) and call_id and call_id not in self.direct_ids:
+                self.wrappers[call_id] = wrapper
         elif item in ("function_call", "custom_tool_call"):
-            calls_seen.append(str(payload.get("name")))
-            name, tool_input = _call(payload, directory)
+            self.calls_seen.append(str(payload.get("name")))
+            name, tool_input = _call(payload, self.directory)
             use: dict[str, Any] = {
                 "type": "tool_use",
                 "name": name,
@@ -831,55 +799,106 @@ def normalize_events(
                 use["id"] = tool_id
                 # A direct call owns its call_id, whichever of it and a wrapper
                 # came first.
-                direct_ids.add(tool_id)
-                wrappers.pop(tool_id, None)
-            events.append(_event("assistant", use, timestamp, payload.get("id")))
-            rendered += 1
+                self.direct_ids.add(tool_id)
+                self.wrappers.pop(tool_id, None)
+            self.events.append(_event("assistant", use, timestamp, payload.get("id")))
+            self.rendered += 1
         elif (
             item == "custom_tool_call_output"
             and isinstance(payload.get("call_id"), str)
-            and payload["call_id"] in wrappers
+            and payload["call_id"] in self.wrappers
         ):
-            wrapper = wrappers.pop(payload["call_id"])
-            close(wrapper, {**payload, "timestamp": timestamp})
+            wrapper = self.wrappers.pop(payload["call_id"])
+            self.close_wrapper(wrapper, {**payload, "timestamp": timestamp})
         elif item in ("function_call_output", "custom_tool_call_output"):
             result = _result(payload.get("output"))
             # A result pairs by a string id; any other value would only make
             # the detector fail on its pending-call lookup.
             if result is not None and isinstance(payload.get("call_id"), str):
                 block = _opencode._tool_result(payload.get("call_id"), *result)
-                events.append(_event("user", block, timestamp, None))
-    # A wrapper without an output row (an interrupted session) still shows
-    # the calls it made.
-    # `close` rebinds `open_wrappers`, so this walks the list as it was.
-    for wrapper in open_wrappers:
-        close(wrapper, None)
-    events = [
-        event
-        for entry in events
-        for event in (entry if isinstance(entry, list) else [entry])
-    ]
-    if not events:
-        raise ValueError("no Codex response items found")
-    if calls_seen and not rendered:
-        names = ", ".join(sorted(set(calls_seen)))
-        raise ValueError(f"{len(calls_seen)} tool calls ({names}), none rendered")
-    if token and not any(token in text for text in human_seen):
-        raise ValueError(f"no human user message contains {token!r}")
-    if computed:
-        print(
-            f"codex-transcript: {computed} tool call(s) inside functions.exec "
-            "have computed arguments and are not rendered",
-            file=sys.stderr,
-        )
-    # Preserve the source's observed time/usage/model provenance without adding
-    # a synthetic user turn or counting metadata as a tool call. The raw host
-    # summary also survives context-losing conversion for later outcome review.
-    metrics = _metrics.collect(rows)
-    if metrics["provenance"].get("runtime") is None:
-        metrics["provenance"]["runtime"] = "codex"
-    events[0]["retro_metrics"] = metrics
-    return events
+                self.events.append(_event("user", block, timestamp, None))
+
+    def feed(self, row: dict[str, Any]) -> None:
+        kind = row.get("type")
+        payload = row.get("payload")
+        if not isinstance(payload, dict):
+            return
+        timestamp = row.get("timestamp")
+        if kind in ("session_meta", "turn_context"):
+            if kind == "session_meta":
+                _refuse_subagent(payload)
+            cwd = payload.get("cwd")
+            self.directory = cwd if isinstance(cwd, str) and cwd else self.directory
+            return
+        if kind == "event_msg" and payload.get("type") == "item_completed":
+            executed = payload.get("item")
+            if (
+                self.open_wrappers
+                and isinstance(executed, dict)
+                and executed.get("type") in ("CommandExecution", "FileChange")
+            ):
+                wrapper = _item_wrapper(executed, self.open_wrappers)
+                wrapper["items"].extend(
+                    _execution_events(
+                        executed, timestamp, wrapper["message_id"], self.directory
+                    )
+                )
+            return
+        if kind != "response_item":
+            return
+        self._close_unregistered_wrappers()
+        self._handle_response_item(payload, timestamp)
+
+    def finish(
+        self, rows: list[dict[str, Any]], token: str | None
+    ) -> list[dict[str, Any]]:
+        # A wrapper without an output row (an interrupted session) still shows
+        # the calls it made.
+        # `close_wrapper` rebinds `open_wrappers`, so walk a snapshot.
+        for wrapper in list(self.open_wrappers):
+            self.close_wrapper(wrapper, None)
+        events = [
+            event
+            for entry in self.events
+            for event in (entry if isinstance(entry, list) else [entry])
+        ]
+        if not events:
+            raise ValueError("no Codex response items found")
+        if self.calls_seen and not self.rendered:
+            names = ", ".join(sorted(set(self.calls_seen)))
+            raise ValueError(
+                f"{len(self.calls_seen)} tool calls ({names}), none rendered"
+            )
+        if token and not any(token in text for text in self.human_seen):
+            raise ValueError(f"no human user message contains {token!r}")
+        if self.computed:
+            print(
+                f"codex-transcript: {self.computed} tool call(s) inside functions.exec "
+                "have computed arguments and are not rendered",
+                file=sys.stderr,
+            )
+        # Preserve the source's observed time/usage/model provenance without adding
+        # a synthetic user turn or counting metadata as a tool call. The raw host
+        # summary also survives context-losing conversion for later outcome review.
+        metrics = _metrics.collect(rows)
+        if metrics["provenance"].get("runtime") is None:
+            metrics["provenance"]["runtime"] = "codex"
+        events[0]["retro_metrics"] = metrics
+        return events
+
+
+def normalize_events(
+    rows: list[dict[str, Any]],
+    source_path: Path | None = None,
+    token: str | None = None,
+) -> list[dict[str, Any]]:
+    """Convert Codex rollout rows into Claude-shaped event dicts."""
+    # A line that is valid JSON but no object is no Codex record.
+    rows = [row for row in rows if isinstance(row, dict)]
+    normalizer = _Normalizer(_human_record_texts(rows))
+    for row in rows:
+        normalizer.feed(row)
+    return normalizer.finish(rows, token)
 
 
 def render(rows: list[dict[str, Any]], token: str | None = None) -> list[str]:

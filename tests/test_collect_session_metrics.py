@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import subprocess
@@ -374,6 +375,133 @@ class MetricsTest(unittest.TestCase):
         self.assertEqual(populated["provenance"]["tool_environment"], "codex,pi")
         self.assertEqual(populated["coverage"]["records_read"], 4)
         self.assertEqual(self.metrics._embedded_summary(populated), populated)
+
+    def test_stream_skips_truncated_line_decodes_bad_utf8_and_trims_fields(self):
+        embedded = self.metrics.collect([{"type": "user"}])
+        raw = b"".join(
+            [
+                json.dumps(
+                    {
+                        "timestamp": "2026-12-11T10:00:00Z",
+                        "type": "session_meta",
+                        "payload": {"id": "sess-stream", "cli_version": "0.166.0"},
+                    }
+                ).encode("utf-8")
+                + b"\n",
+                b'{"timestamp":"2026-12-11T10:00:01Z","type":"user","message":{"content":"bad \xff\xfe bytes"}}\n',
+                json.dumps(
+                    {
+                        "timestamp": "2026-12-11T10:00:05Z",
+                        "type": "assistant",
+                        "message": {
+                            "id": "msg-1",
+                            "model": "sonnet",
+                            "content": [{"type": "text", "text": "x" * 1000}],
+                            "usage": {
+                                "input_tokens": 12,
+                                "output_tokens": 8,
+                                "cache_read_input_tokens": 3,
+                                "cache_creation_input_tokens": 1,
+                            },
+                        },
+                    }
+                ).encode("utf-8")
+                + b"\n",
+                json.dumps(
+                    {
+                        "timestamp": "2026-12-11T10:00:06Z",
+                        "type": "event_msg",
+                        "payload": {"type": "other", "blob": "y" * 500},
+                    }
+                ).encode("utf-8")
+                + b"\n",
+                json.dumps(
+                    {
+                        "timestamp": "2026-12-11T10:00:07Z",
+                        "type": "user",
+                        "message": {"content": "keep"},
+                        "retro_metrics": embedded,
+                    }
+                ).encode("utf-8")
+                + b"\n",
+                b'{"timestamp":"2026-12-11T10:00:09Z","type":"assistant","message":{"id":"trunc"',
+            ]
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "stream.jsonl"
+            path.write_bytes(raw)
+            rows, digest = self.metrics._read_transcript_stream(path)
+            self.assertEqual(digest, hashlib.sha256(raw).hexdigest())
+            self.assertEqual(len(rows), 5)
+            self.assertEqual(
+                rows[1], {"type": "user", "timestamp": "2026-12-11T10:00:01Z"}
+            )
+            self.assertNotIn("content", rows[2]["message"])
+            self.assertEqual(rows[2]["message"]["id"], "msg-1")
+            self.assertEqual(
+                rows[3], {"type": "event_msg", "timestamp": "2026-12-11T10:00:06Z"}
+            )
+            self.assertEqual(rows[4]["message"], {"content": "keep"})
+            report = self.metrics.collect(rows[:-1])
+            self.assertEqual(report["usage"]["counts"]["total_tokens"], 24)
+            self.assertEqual(
+                report["provenance"]["execution"]["reported_models"], ["sonnet"]
+            )
+            self.assertEqual(report["provenance"]["session_id"], "sess-stream")
+            self.assertEqual(report["timing"]["observed_span_seconds"], 6.0)
+
+            bad = Path(directory) / "bad.jsonl"
+            bad.write_text('{"type":"user"}\n[]\n', encoding="utf-8")
+            with self.assertRaises(ValueError):
+                self.metrics._read_transcript_stream(bad)
+
+            empty = Path(directory) / "empty.jsonl"
+            empty.write_text('{"truncated":\n', encoding="utf-8")
+            with self.assertRaises(ValueError):
+                self.metrics._read_transcript_stream(empty)
+
+    def test_combine_excluded_without_common_counters_is_unknown_and_valid(self):
+        r1 = self.metrics.build_summary(
+            [],
+            {
+                "status": "actual",
+                "basis": "deduplicated_messages",
+                "reason": None,
+                "counts": {
+                    **dict.fromkeys(self.metrics.COUNTS),
+                    "input_tokens": 10,
+                },
+                "input_includes_cached": False,
+            },
+            runtime="claude",
+            records_read=1,
+        )
+        r2 = self.metrics.build_summary(
+            [],
+            {
+                "status": "actual",
+                "basis": "deduplicated_messages",
+                "reason": None,
+                "counts": {
+                    **dict.fromkeys(self.metrics.COUNTS),
+                    "output_tokens": 20,
+                },
+                "input_includes_cached": False,
+            },
+            runtime="claude",
+            records_read=1,
+        )
+        combined = self.metrics.combine([r1, r2], "excluded")
+        self.assertEqual(combined["usage"]["status"], "unknown")
+        self.assertEqual(
+            combined["usage"]["reason"],
+            "no common usage counters across transcripts",
+        )
+        self.assertTrue(all(v is None for v in combined["usage"]["counts"].values()))
+        wrapped = self.metrics.build_summary(
+            [], combined["usage"], runtime=None, records_read=2
+        )
+        self.assertEqual(self.metrics._embedded_summary(wrapped), wrapped)
 
 
 if __name__ == "__main__":

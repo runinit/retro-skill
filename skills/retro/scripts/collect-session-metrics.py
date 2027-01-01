@@ -42,6 +42,68 @@ COUNTS = (
 )
 
 
+_TRIMMED_ROW_TYPES = frozenset(
+    {
+        "user",
+        "progress",
+        "system",
+        "file-history-snapshot",
+        "response_item",
+        "api-request",
+        "api-request-blob",
+    }
+)
+
+
+def _trim_row(row: dict[str, Any]) -> dict[str, Any]:
+    """Drop bulky unused fields from standard Claude/Codex rows."""
+    if "retro_metrics" in row:
+        return row
+    row_type = row.get("type")
+    if row_type == "assistant" and isinstance(row.get("message"), dict):
+        message = row["message"]
+        trimmed_message = {
+            k: message[k] for k in ("id", "model", "usage") if k in message
+        }
+        return {
+            **{k: row[k] for k in ("type", "timestamp") if k in row},
+            "message": trimmed_message,
+        }
+    if row_type in _TRIMMED_ROW_TYPES:
+        return {k: row[k] for k in ("type", "timestamp") if k in row}
+    if row_type == "event_msg":
+        payload = row.get("payload")
+        if isinstance(payload, dict) and payload.get("type") == "token_count":
+            return row
+        return {k: row[k] for k in ("type", "timestamp") if k in row}
+    return row
+
+
+def _read_transcript_stream(path: Path) -> tuple[list[dict[str, Any]], str]:
+    """Stream a JSONL transcript, hashing raw bytes and trimming bulky fields."""
+    hasher = hashlib.sha256()
+    rows: list[dict[str, Any]] = []
+    # S8707: explicit caller-selected local transcript, read-only at
+    # caller privilege. Transcripts intentionally live outside cwd;
+    # no content-derived path is opened. See docs/SECURITY-ASSURANCE.md.
+    with path.open("rb") as fh:  # NOSONAR
+        for raw_line in fh:
+            hasher.update(raw_line)
+            line = raw_line.decode("utf-8", errors="replace")
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(row, dict):
+                raise ValueError(f"no transcript objects: {path}")  # noqa: TRY004
+            rows.append(_trim_row(row))
+    if not rows:
+        raise ValueError(f"no transcript objects: {path}")
+    return rows, hasher.hexdigest()
+
+
 def _time(value: Any) -> datetime | None:
     if not isinstance(value, str):
         return None
@@ -343,13 +405,16 @@ def combine(reports: list[dict[str, Any]], subagent_usage: str) -> dict[str, Any
                 counts[key] = (
                     sum(values) if all(v is not None for v in values) else None
                 )
-            usage = {
-                "status": "actual",
-                "basis": "disjoint_transcripts",
-                "reason": None,
-                "counts": counts,
-                "input_includes_cached": semantics.pop(),
-            }
+            if all(v is None for v in counts.values()):
+                usage = _unknown("no common usage counters across transcripts")
+            else:
+                usage = {
+                    "status": "actual",
+                    "basis": "disjoint_transcripts",
+                    "reason": None,
+                    "counts": counts,
+                    "input_includes_cached": semantics.pop(),
+                }
     else:
         usage = _unknown("parent/subagent counter containment unknown")
     return {
@@ -389,21 +454,10 @@ def main() -> None:
             if identity in seen:
                 raise ValueError(f"transcript supplied twice: {path}")
             seen.add(identity)
-            # S8707: explicit caller-selected local transcript, read-only at
-            # caller privilege. Transcripts intentionally live outside cwd;
-            # no content-derived path is opened. See docs/SECURITY-ASSURANCE.md.
-            content = path.read_bytes()  # NOSONAR
-            digest = hashlib.sha256(content).hexdigest()
+            rows, digest = _read_transcript_stream(path)
             if digest in digests:
                 raise ValueError(f"copied transcript supplied twice: {path}")
             digests.add(digest)
-            rows = [
-                json.loads(line)
-                for line in content.decode("utf-8").splitlines()
-                if line.strip()
-            ]
-            if not rows or not all(isinstance(row, dict) for row in rows):
-                raise ValueError(f"no transcript objects: {path}")
             report = collect(rows, source_path=path)
             session_id = report["provenance"]["session_id"]
             if isinstance(session_id, str) and session_id:
