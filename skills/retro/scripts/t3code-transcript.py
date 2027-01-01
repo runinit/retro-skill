@@ -196,6 +196,34 @@ def _quote_and_comment(match: re.Match[str]) -> str:
     return "\n\n".join(part for part in (quoted, comment) if part)
 
 
+T3_FEEDBACK_LINE = "Use `t3_feedback` only when the user asks you to send T3 feedback."
+
+
+def _strip_enclosed(text: str, start_tag: str, end_tag: str) -> tuple[str, bool]:
+    """Remove every matched ``start_tag...end_tag`` span linearly.
+
+    An unclosed start tag is left intact so prose mentioning a tag name is not
+    truncated.
+    """
+    parts: list[str] = []
+    cursor = 0
+    removed = False
+    while True:
+        start = text.find(start_tag, cursor)
+        if start < 0:
+            break
+        end = text.find(end_tag, start + len(start_tag))
+        if end < 0:
+            break
+        parts.append(text[cursor:start])
+        cursor = end + len(end_tag)
+        removed = True
+    if not removed:
+        return text, False
+    parts.append(text[cursor:])
+    return "".join(parts), True
+
+
 def _unwrapped(raw: Any) -> str:
     """The message without the wrapper instructions or metadata.
 
@@ -210,6 +238,10 @@ def _unwrapped(raw: Any) -> str:
     outer = _enclosed(raw, "<USER_REQUEST>", "</USER_REQUEST>")
     text = outer if outer is not None else raw
     text = text.split("<ADDITIONAL_METADATA>", 1)[0]
+    text, stripped_runtime = _strip_enclosed(text, "<runtime_info>", "</runtime_info>")
+    text, _ = _strip_enclosed(text, "<workspace_folders>", "</workspace_folders>")
+    if stripped_runtime:
+        text = "\n".join(line for line in text.splitlines() if line != T3_FEEDBACK_LINE)
     return text.strip()
 
 

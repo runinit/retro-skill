@@ -494,6 +494,98 @@ class SiblingWorkerDiscoveryTest(unittest.TestCase):
                 ),
             )
 
+    def test_since_command_retro_matches_dollar_retro_before_runtime_info(self):
+        def run_detector(user_content: str) -> subprocess.CompletedProcess[str]:
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "transcript.jsonl"
+                self._write_jsonl(
+                    path,
+                    [
+                        {
+                            "step_index": 0,
+                            "type": "PLANNER_RESPONSE",
+                            "tool_calls": [
+                                {
+                                    "name": "run_command",
+                                    "args": {"CommandLine": "false"},
+                                }
+                            ],
+                        },
+                        {
+                            "step_index": 1,
+                            "type": "GENERIC",
+                            "status": "DONE",
+                            "exit_code": 1,
+                            "content": "Command exited with code 1.\npre-retro error",
+                        },
+                        {
+                            "step_index": 2,
+                            "type": "USER_INPUT",
+                            "content": user_content,
+                        },
+                        {
+                            "step_index": 3,
+                            "type": "PLANNER_RESPONSE",
+                            "tool_calls": [
+                                {
+                                    "name": "run_command",
+                                    "args": {"CommandLine": "false"},
+                                }
+                            ],
+                        },
+                        {
+                            "step_index": 4,
+                            "type": "GENERIC",
+                            "status": "DONE",
+                            "exit_code": 1,
+                            "content": "Command exited with code 1.\npost-retro error",
+                        },
+                    ],
+                )
+                return subprocess.run(
+                    [
+                        sys.executable,
+                        str(SCRIPTS / "detect-mechanical.py"),
+                        "--transcript-file",
+                        str(path),
+                        "--signals",
+                        "A1,A2",
+                        "--since-command",
+                        "retro",
+                        "--output-format",
+                        "json",
+                    ],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+
+        wrapped = (
+            "<USER_REQUEST>\n"
+            "$retro<runtime_info>In case you're asked: generic harness.</runtime_info>\n"
+            "Use `t3_feedback` only when the user asks you to send T3 feedback.\n\n"
+            "<workspace_folders>\n"
+            "- Your working directory: /path/to/repo\n"
+            "</workspace_folders>\n"
+            "</USER_REQUEST>\n"
+            "<ADDITIONAL_METADATA>\nlocal time\n</ADDITIONAL_METADATA>"
+        )
+        ok = run_detector(wrapped)
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+        report = json.loads(ok.stdout)
+        self.assertEqual(report["coverage"]["status"], "supported")
+        self.assertEqual(report["findings_total"], 1)
+        self.assertIn("post-retro error", report["findings"][0]["snippet"])
+
+        mid_sentence = (
+            "<USER_REQUEST>\n"
+            "please mention $retro later<runtime_info>generic harness.</runtime_info>\n"
+            "</USER_REQUEST>\n"
+            "<ADDITIONAL_METADATA>\nlocal time\n</ADDITIONAL_METADATA>"
+        )
+        rejected = run_detector(mid_sentence)
+        self.assertEqual(rejected.returncode, 2)
+
 
 if __name__ == "__main__":
     unittest.main()
