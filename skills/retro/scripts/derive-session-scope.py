@@ -2288,7 +2288,9 @@ def _antigravity_subagent_transcripts(session: Path) -> list[Path]:
                 continue
             if isinstance(row, dict):
                 raw_rows.append(row)
-    full_by_step: dict[int, dict[str, Any]] | None = None
+    raw_rows = load_sibling(
+        __file__, "antigravity-transcript.py"
+    )._hydrate_truncated_rows(raw_rows, session)
     children: dict[Path, None] = {}
     pending_spawn_results = 0
     for row in raw_rows:
@@ -2309,27 +2311,6 @@ def _antigravity_subagent_transcripts(session: Path) -> list[Path]:
             if pending_spawn_results > 0:
                 pending_spawn_results -= 1
             content = row.get("content")
-            if row.get("truncated_fields") and is_spawn_result:
-                full_path = session.with_name("transcript_full.jsonl")
-                if full_by_step is None and full_path.is_file():
-                    full_by_step = {}
-                    with full_path.open(encoding="utf-8", errors="replace") as fh:
-                        for line in fh:
-                            try:
-                                frow = json.loads(line)
-                            except json.JSONDecodeError:
-                                continue
-                            if isinstance(frow, dict) and isinstance(
-                                frow.get("step_index"), int
-                            ):
-                                full_by_step[frow["step_index"]] = frow
-                step_idx = row.get("step_index")
-                if (
-                    full_by_step
-                    and isinstance(step_idx, int)
-                    and step_idx in full_by_step
-                ):
-                    content = full_by_step[step_idx].get("content")
             text = content if isinstance(content, str) else json.dumps(content or "")
             if not is_spawn_result and not (
                 '"status":"added"' in text or '"status": "added"' in text
@@ -2457,22 +2438,50 @@ def _delegate_child_ids(block: dict[str, Any]) -> list[str]:
     text = _result_text(block)
     if not text:
         return []
-    found: list[str] = []
     try:
         parsed = json.loads(text)
     except json.JSONDecodeError:
         parsed = None
-    if isinstance(parsed, dict):
-        for key in ("childThreadId", "child_thread_id"):
-            val = parsed.get(key)
-            if isinstance(val, str) and val and val not in found:
-                found.append(val)
-    if not found:
-        for match in _DELEGATE_CHILD_ID_RE.finditer(text):
-            val = match.group(1)
-            if val and val not in found:
-                found.append(val)
-    return found
+    candidates: list[Any] = (
+        [parsed.get("childThreadId"), parsed.get("child_thread_id")]
+        if isinstance(parsed, dict)
+        else []
+    )
+    ids = [v for v in candidates if isinstance(v, str) and v]
+    if not ids:
+        ids = [
+            match.group(1)
+            for match in _DELEGATE_CHILD_ID_RE.finditer(text)
+            if match.group(1)
+        ]
+    return list(dict.fromkeys(ids))
+
+
+def _record_delegate_children(
+    message: dict[str, Any],
+    delegate_ids: set[str],
+    child_threads: list[str],
+) -> None:
+    content = message.get("content")
+    if not isinstance(content, list):
+        return
+    for block in content:
+        if not isinstance(block, dict):
+            continue
+        btype = block.get("type")
+        if btype == "tool_use":
+            tool_id = block.get("id")
+            if isinstance(tool_id, str) and tool_id and _is_delegate_tool_use(block):
+                delegate_ids.add(tool_id)
+            continue
+        if btype != "tool_result":
+            continue
+        tool_use_id = block.get("tool_use_id")
+        if not (isinstance(tool_use_id, str) and tool_use_id in delegate_ids):
+            continue
+        for child_id in _delegate_child_ids(block):
+            if child_id not in child_threads:
+                child_threads.append(child_id)
 
 
 def transcript_contents(transcript: Path) -> list[str]:
@@ -2501,26 +2510,7 @@ def transcript_contents(transcript: Path) -> list[str]:
         message = event.get("message")
         if isinstance(message, dict):
             recognized += 1
-            content = message.get("content")
-            if isinstance(content, list):
-                for block in content:
-                    if not isinstance(block, dict):
-                        continue
-                    btype = block.get("type")
-                    if btype == "tool_use":
-                        tool_id = block.get("id")
-                        if (
-                            isinstance(tool_id, str)
-                            and tool_id
-                            and _is_delegate_tool_use(block)
-                        ):
-                            delegate_ids.add(tool_id)
-                    elif btype == "tool_result":
-                        tool_use_id = block.get("tool_use_id")
-                        if isinstance(tool_use_id, str) and tool_use_id in delegate_ids:
-                            for child_id in _delegate_child_ids(block):
-                                if child_id not in child_threads:
-                                    child_threads.append(child_id)
+            _record_delegate_children(message, delegate_ids, child_threads)
         child = event.get("retro_child")
         if event.get("subtype") == "subagent" and isinstance(child, dict):
             child_id = child.get("child_thread_id")

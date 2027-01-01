@@ -809,6 +809,53 @@ class DelegateTaskChildThreadsTest(unittest.TestCase):
             scope["child_threads_not_read"], ["t3-claude-1", "t3-claude-2"]
         )
 
+    def test_antigravity_truncated_spawn_result_hydrates_from_full_transcript(
+        self,
+    ) -> None:
+        parent_id = "11111111-1111-1111-1111-111111111111"
+        child_id = "22222222-2222-2222-2222-222222222222"
+        with tempfile.TemporaryDirectory() as temp:
+            brain = Path(temp)
+            parent_logs = brain / parent_id / ".system_generated" / "logs"
+            child_logs = brain / child_id / ".system_generated" / "logs"
+            parent_logs.mkdir(parents=True)
+            child_logs.mkdir(parents=True)
+            parent_rows = [
+                {
+                    "type": "PLANNER_RESPONSE",
+                    "step_index": 1,
+                    "tool_calls": [{"name": "invoke_subagent", "args": {}}],
+                },
+                {
+                    "type": "GENERIC",
+                    "step_index": 2,
+                    "truncated_fields": ["content"],
+                    "content": "<truncated 128 bytes>",
+                },
+            ]
+            full_rows = [
+                parent_rows[0],
+                {
+                    "type": "GENERIC",
+                    "step_index": 2,
+                    "content": json.dumps(
+                        [
+                            {"conversation_id": parent_id},
+                            {"conversation_id": child_id},
+                        ]
+                    ),
+                },
+            ]
+            parent_path = _write(parent_logs / "transcript.jsonl", parent_rows)
+            _write(parent_logs / "transcript_full.jsonl", full_rows)
+            child_path = _write(
+                child_logs / "transcript.jsonl",
+                [{"type": "USER_INPUT", "step_index": 1, "content": "child"}],
+            )
+            self.assertEqual(
+                dss.subagent_transcripts(parent_path), [child_path.resolve()]
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
