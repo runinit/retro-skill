@@ -140,6 +140,20 @@ class CheckLocalTest(unittest.TestCase):
         ):
             self.assertFalse(check_local.run_pre_commit(self.repo))
 
+    def test_falls_back_to_uvx_when_pre_commit_is_missing(self):
+        done = subprocess.CompletedProcess([], 0)
+        with mock.patch.object(
+            check_local.subprocess, "run", side_effect=[FileNotFoundError, done]
+        ) as run:
+            self.assertTrue(check_local.run_pre_commit(self.repo))
+        self.assertEqual(
+            [c.args[0] for c in run.call_args_list],
+            [
+                ["pre-commit", "run", "--all-files"],
+                ["uvx", "pre-commit", "run", "--all-files"],
+            ],
+        )
+
     def test_pre_commit_runs_over_all_files(self):
         done = subprocess.CompletedProcess([], 0)
         with mock.patch.object(check_local.subprocess, "run", return_value=done) as run:

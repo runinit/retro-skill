@@ -126,6 +126,7 @@ class HostRegistry(unittest.TestCase):
         section = read(CATALOG).split("### Source-host coverage", 1)[1]
         block = re.search(r"```\n([A-Z0-9,]+)\n```", section)
         self.assertIsNotNone(block, "no signal block in Source-host coverage")
+        assert block is not None
         self.assertEqual(tuple(block[1].split(",")), host_registry.DEFAULT_SIGNALS)
 
     def test_every_a_signal_is_gated_or_runs_everywhere(self):

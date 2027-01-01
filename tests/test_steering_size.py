@@ -238,6 +238,46 @@ class SteeringSizeTest(unittest.TestCase):
                 ["--home", str(self.home), "--proposed", f"{self.repo}/docs/x.md={new}"]
             )
 
+    @unittest.skipUnless(Path("/dev/null").exists(), "requires /dev/null")
+    def test_proposed_dev_null_reports_deletion_delta(self):
+        target = self.write(
+            self.repo / "GEMINI.md", "See AGENTS.md for the project rules.\n"
+        )
+        r = self.run_main("--repo", str(self.repo), "--proposed", "GEMINI.md=/dev/null")
+        entry = self.entry(r, target)
+        self.assertEqual(entry["proposed_delta"], {"lines": -1, "bytes": -37})
+
+    def test_proposed_missing_file_is_refused(self):
+        self.write(self.repo / "GEMINI.md", "rule\n")
+        missing = self.repo.parent / "does-not-exist.md"
+        with self.assertRaisesRegex(SystemExit, "proposed file not found"):
+            ss.main(
+                [
+                    "--home",
+                    str(self.home),
+                    "--repo",
+                    str(self.repo),
+                    "--proposed",
+                    f"GEMINI.md={missing}",
+                ]
+            )
+
+    def test_proposed_directory_is_refused(self):
+        self.write(self.repo / "GEMINI.md", "rule\n")
+        folder = self.repo.parent / "a-dir"
+        folder.mkdir()
+        with self.assertRaisesRegex(SystemExit, "proposed file not found"):
+            ss.main(
+                [
+                    "--home",
+                    str(self.home),
+                    "--repo",
+                    str(self.repo),
+                    "--proposed",
+                    f"GEMINI.md={folder}",
+                ]
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

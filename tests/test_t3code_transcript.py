@@ -13,6 +13,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from typing import Any
 
 from transcript_helpers import ROOT, SCRIPTS, blocks, detect, load_script, read_jsonl
 
@@ -246,7 +247,7 @@ PROVIDER_ERROR = {
 
 #: A reply quoting an earlier message, as T3 stores it (link shape of a real
 #: message, v0.1.16-nightly.20261211.6055; ids and text replaced).
-CITATION_REPLY = {
+CITATION_REPLY: dict[str, Any] = {
     "type": "user_message",
     "threadId": "thread-1",
     "runId": "run-1",
@@ -287,7 +288,7 @@ class CitationReplyTest(unittest.TestCase):
     def test_the_quoted_passage_alone_is_no_user_correction(self) -> None:
         # The quoted passage is assistant text: A6 must not read it as a
         # correction by the user, even when it reads like one.
-        quoted = dict(
+        quoted: dict[str, Any] = dict(
             CITATION_REPLY,
             text=CITATION_REPLY["text"].replace(
                 "Gaps+found+along+the+way%2C+not+fixed", "no%2C+that%27s+wrong"

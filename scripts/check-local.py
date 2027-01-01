@@ -97,15 +97,19 @@ def run_test_command(command: str, version: str, repo: Path) -> bool:
 
 
 def run_pre_commit(repo: Path) -> bool:
-    command = ["pre-commit", "run", "--all-files"]
-    try:
-        return (
-            subprocess.run(command, cwd=repo, env=clean_env(), check=False).returncode
-            == 0
-        )
-    except FileNotFoundError:
-        print("pre-commit is not installed", flush=True)
-        return False
+    env = clean_env()
+    for command in (
+        ["pre-commit", "run", "--all-files"],
+        ["uvx", "pre-commit", "run", "--all-files"],
+    ):
+        try:
+            return (
+                subprocess.run(command, cwd=repo, env=env, check=False).returncode == 0
+            )
+        except FileNotFoundError:
+            continue
+    print("pre-commit is not installed", flush=True)
+    return False
 
 
 def no_untracked(repo: Path) -> bool:

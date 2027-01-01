@@ -54,10 +54,7 @@ PARAGRAPH_BREAK = re.compile(r"\n[ \t]*\n")
 IMPORT = re.compile(r"(?<!\S)@(?:\./)?AGENTS\.md(?![^\s])")
 
 
-def measure(path: Path) -> dict:
-    if not path.is_file():
-        return {"path": str(path), "exists": False}
-    data = path.read_bytes()
+def _measure_bytes(path: Path, data: bytes) -> dict:
     return {
         "path": str(path),
         "exists": True,
@@ -65,6 +62,22 @@ def measure(path: Path) -> dict:
         "bytes": len(data),
         "approx_tokens": len(data) // 4,
     }
+
+
+def measure(path: Path) -> dict:
+    if not path.is_file():
+        return {"path": str(path), "exists": False}
+    return _measure_bytes(path, path.read_bytes())
+
+
+def measure_proposed(path: Path) -> dict:
+    if path.is_dir():
+        return {"path": str(path), "exists": False}
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return {"path": str(path), "exists": False}
+    return _measure_bytes(path, data)
 
 
 def strip_fences(text: str) -> str:
@@ -121,7 +134,7 @@ def build_report(repo: Path | None, home: Path, proposed: dict[str, Path]) -> di
                 f"--proposed target is not an always-loaded file: {target}"
                 f" (known: {known})"
             )
-        new = measure(new_file)
+        new = measure_proposed(new_file)
         if not new["exists"]:
             raise SystemExit(f"--proposed file not found: {new_file}")
         for entry in entries:
