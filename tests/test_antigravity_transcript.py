@@ -206,6 +206,97 @@ class CommandLineTest(unittest.TestCase):
         self.assertEqual(report["tool_uses"], 7)
 
 
+class AgentToolMappingTest(unittest.TestCase):
+    CASES = (
+        (
+            "hashed_t3_delegate_task",
+            "mcp_t3-code_e9655636_delegate_task",
+            {"task": "audit the parser"},
+            "Agent",
+            {"task": "audit the parser", "prompt": "audit the parser"},
+        ),
+        (
+            "unhashed_t3_delegate_task",
+            "mcp_t3-code_delegate_task",
+            {"task": "run checks"},
+            "Agent",
+            {"task": "run checks", "prompt": "run checks"},
+        ),
+        (
+            "hashed_t3_task_status_preserved",
+            "mcp_t3-code_e9655636_task_status",
+            {"task_id": "abc"},
+            "mcp_t3-code_e9655636_task_status",
+            {"task_id": "abc"},
+        ),
+        (
+            "swarm_add_extracts_brief",
+            "swarm",
+            {"action": "add", "name": "worker", "brief": "fix the bug"},
+            "Agent",
+            {
+                "action": "add",
+                "name": "worker",
+                "brief": "fix the bug",
+                "prompt": "fix the bug",
+            },
+        ),
+        (
+            "swarm_status_has_no_prompt",
+            "swarm",
+            {"action": "status"},
+            "Agent",
+            {"action": "status"},
+        ),
+        (
+            "invoke_subagent_extracts_prompt",
+            "invoke_subagent",
+            {"Role": "Helper", "Prompt": "inspect logs"},
+            "Agent",
+            {"Role": "Helper", "Prompt": "inspect logs", "prompt": "inspect logs"},
+        ),
+    )
+
+    def test_map_tool_call(self):
+        for label, raw_name, args, expected_name, expected_input in self.CASES:
+            with self.subTest(case=label):
+                name, mapped = adapter._map_tool_call({"name": raw_name, "args": args})
+                self.assertEqual(name, expected_name)
+                self.assertEqual(mapped, expected_input)
+                if label == "swarm_status_has_no_prompt":
+                    self.assertNotIn("prompt", mapped)
+
+    def test_normalize_events_end_to_end(self):
+        tool_calls = [
+            {"name": raw_name, "args": args} for _, raw_name, args, _, _ in self.CASES
+        ]
+        transcript = [
+            {
+                "step_index": 0,
+                "type": "USER_INPUT",
+                "content": "delegate work",
+                "created_at": "2026-12-31T08:00:00Z",
+            },
+            {
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "created_at": "2026-12-31T08:00:01Z",
+                "tool_calls": tool_calls,
+            },
+        ]
+        events = adapter.normalize_events(transcript)
+        uses = blocks(events, "tool_use")
+        self.assertEqual(len(uses), len(self.CASES))
+        for use, (label, _, _, expected_name, expected_input) in zip(
+            uses, self.CASES, strict=True
+        ):
+            with self.subTest(case=label):
+                self.assertEqual(use["name"], expected_name)
+                self.assertEqual(use["input"], expected_input)
+                if label == "swarm_status_has_no_prompt":
+                    self.assertNotIn("prompt", use["input"])
+
+
 class SiblingWorkerDiscoveryTest(unittest.TestCase):
     def _write_jsonl(self, path: Path, items: list[dict]) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)

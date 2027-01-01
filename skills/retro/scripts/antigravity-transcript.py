@@ -64,6 +64,7 @@ ANTIGRAVITY_ROW_TYPES = frozenset(
 ERROR_STATUSES = frozenset({"ERROR", "INVALID", "CANCELED", "CANCELLED", "FAILED"})
 CMD_EXIT_CODE = re.compile(r"^Command exited with code (-?\d+)\.?\s*$", re.MULTILINE)
 CREATED_COMPLETED_PREFIX = re.compile(r"\A(?:(?:Created|Completed) At:[^\n]*\n)*")
+T3_DELEGATE_TOOL = re.compile(r"^mcp_t3-code(?:_[A-Za-z0-9_-]+)?_delegate_task$")
 
 
 def is_antigravity_rows(rows: list[dict[str, Any]]) -> bool:
@@ -207,9 +208,9 @@ def _map_tool_call(tc: dict[str, Any]) -> tuple[str, dict[str, Any]]:
             mapped["content"] = str(args["Content"])
         return "Write", mapped
 
-    if raw_name in ("invoke_subagent", "mcp_t3-code_delegate_task"):
+    if raw_name in ("invoke_subagent", "swarm") or T3_DELEGATE_TOOL.fullmatch(raw_name):
         mapped = dict(args)
-        prompt = args.get("Prompt") or args.get("task")
+        prompt = args.get("Prompt") or args.get("task") or args.get("brief")
         if prompt is not None:
             mapped["prompt"] = str(prompt)
         return "Agent", mapped
