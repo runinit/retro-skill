@@ -652,6 +652,10 @@ class ToolUse(tuple):
     # Ordinal of the issuing assistant message among all assistant messages
     # with an id; set by extract_tool_uses.
     turn: int | None = None
+    # Pre-truncation character count recorded by transcript adapters.
+    original_chars: int | None = None
+    # Whether a transcript adapter clipped `result_text` to a head/tail snippet.
+    truncated: bool = False
 
     def __new__(cls, fields: tuple, message_id: str | None = None):
         obj = super().__new__(cls, fields)
@@ -769,6 +773,13 @@ def _pair_tool_result(block: dict, pending: dict[str, _PendingUse]) -> ToolUse |
     is_error = block.get("is_error", False)
     use = ToolUse((i_use, name, inp, result, bool(is_error)), message_id)
     use.nested = block.get("nested") is True
+    raw_chars = block.get("content_chars")
+    use.original_chars = (
+        raw_chars
+        if isinstance(raw_chars, int) and not isinstance(raw_chars, bool)
+        else None
+    )
+    use.truncated = block.get("truncated") is True
     return use
 
 
@@ -1453,16 +1464,25 @@ def signal_verbose_results(tool_uses) -> list[dict]:
         i, name, _inp, result, _is_error = use
         if getattr(use, "nested", False):
             continue  # it never entered the context; the script's own result did
-        if len(result) > LARGE_TOOL_RESULT_BYTES:
-            out.append(
-                {
-                    "signal": "A3",
-                    "name": "verbose_tool_output",
-                    "turn": i,
-                    "tool": name,
-                    "bytes": len(result),
-                }
-            )
+        orig_chars = getattr(use, "original_chars", None)
+        measured = (
+            orig_chars
+            if orig_chars is not None and orig_chars >= len(result)
+            else len(result)
+        )
+        if measured > LARGE_TOOL_RESULT_BYTES:
+            finding: dict[str, Any] = {
+                "signal": "A3",
+                "name": "verbose_tool_output",
+                "turn": i,
+                "tool": name,
+                "bytes": measured,
+            }
+            if getattr(use, "truncated", False) or (
+                orig_chars is not None and orig_chars > len(result)
+            ):
+                finding["truncated"] = True
+            out.append(finding)
     return out
 
 

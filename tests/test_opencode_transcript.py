@@ -197,15 +197,23 @@ class OpencodeTranscriptTest(unittest.TestCase):
         lines = [
             json.loads(line) for line in adapter.render(adapter._connect(self.db), "s1")
         ]
-        content = next(
-            b["content"]
+        result = next(
+            b
             for line in lines
             for b in line["message"]["content"]
             if b.get("tool_use_id") == "call-3"
         )
+        content = result["content"]
         self.assertTrue(content.startswith("E"))
         self.assertTrue(content.endswith("T"))
         self.assertLessEqual(len(content), adapter.RESULT_CHARS + 3)
+        self.assertEqual(result["content_chars"], 2 * adapter.RESULT_CHARS)
+        self.assertTrue(result["truncated"])
+
+    def test_a_short_output_omits_truncation_metadata(self) -> None:
+        result = adapter._tool_result("call-short", "ok", False)
+        self.assertNotIn("content_chars", result)
+        self.assertNotIn("truncated", result)
 
     def test_a_synthetic_text_part_is_not_rendered_as_the_users_words(self) -> None:
         """opencode injects `synthetic` parts; the detector would read them as corrections."""
