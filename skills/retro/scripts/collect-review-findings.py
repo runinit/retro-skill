@@ -76,8 +76,12 @@ A lookup that fails (rate limit, unknown id) leaves the write in
 A subagent keeps its own transcript, `<session id>/subagents/agent-*.jsonl`
 beside `<session id>.jsonl` (a Workflow's agents in `subagents/workflows/wf_*/`).
 When `--transcript-file` is named by its session UUID, every one below that
-directory is read with it, and its writes count like the main loop's;
-`transcripts` in the output lists the files read, the main transcript first.
+directory is read with it, and its writes count like the main loop's; on
+Antigravity ACP hosts, sibling worker transcripts referenced by `swarm` and
+`invoke_subagent` results under
+`<brain>/<child-uuid>/.system_generated/logs/transcript.jsonl` are also
+discovered and read with the main transcript. `transcripts` in the output lists
+every file read, the main transcript first.
 
 `--scan-since` bounds the transcript scan to a window of a long session: an
 event with an older timestamp is not read, and a subagent transcript last

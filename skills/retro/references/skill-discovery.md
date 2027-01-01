@@ -6,37 +6,44 @@
 ## Hosts
 
 `find-org-skills.py --host auto` (the default) picks the host from
-`host_registry.py`: an explicit `--claude-home` wins, then a Codex session or
-`--codex-home`, then a T3 Code session (`T3CODE_THREAD_ID`), else Claude Code.
-Pass `--host claude|codex|t3` to name it. Under `t3`, it reads the union of the configured provider skill roots (including
-`~/.gemini/config/plugins/*/skills`, `~/.config/muse/skills`, and Antigravity
-builtin/plugin roots under `~/.t3/userdata/providers/antigravity/*`,
+`host_registry.py` in this precedence order: explicit `--claude-home`,
+explicit `--codex-home`, `T3CODE_THREAD_ID` (`t3`, so Codex-in-T3 and
+Antigravity-in-T3 share the same union catalogue), `CODEX_THREAD_ID`
+(`codex`), `ANTIGRAVITY_CONVERSATION_ID` or `ANTIGRAVITY_APP_DATA_DIR`
+(`antigravity`), else `claude`. Pass `--host claude|codex|antigravity|t3` to
+name it explicitly. Under `t3`, it reads the union of the configured provider
+skill roots (including `~/.gemini/config/plugins/*/skills`,
+`~/.config/muse/skills`, and Antigravity builtin/plugin roots under
+`~/.t3/userdata/providers/antigravity/*`,
 `ANTIGRAVITY_APP_DATA_DIR/builtin/skills`, and `GEMINI_HOME`) plus repo-local
-`.agents/skills` and `.claude/skills` under the working directory. The other hosts (opencode,
-Antigravity, Pi, Muse) have no discovery reader of their own yet and fall back
-to the Claude reader, which is what they read today.
+`.agents/skills` and `.claude/skills` under the working directory. The other
+hosts (opencode, Pi, Muse) have no discovery reader of their own yet and fall
+back to the Claude reader, which is what they read today.
 
 ## Codex hosts
 
 Run `uv run <skill-dir>/scripts/find-org-skills.py --host codex`. The directory
 comes from the loaded `SKILL.md`; Codex does not provide `CLAUDE_SKILL_DIR`.
 `CODEX_THREAD_ID`, which Codex sets per session, selects this host automatically.
+Inside T3 Code, `T3CODE_THREAD_ID` takes precedence and selects `t3` for parity
+with Antigravity-in-T3.
 `CODEX_HOME` alone does not, because it is a persistent user variable that can be
 exported on a host running Claude Code. An explicit `--claude-home` keeps the
 original Claude reader. `--codex-home` overrides the Codex filesystem root without
 changing environment variables.
 
-The reader combines `codex plugin list --json` with standalone skills in
-`<codex-home>/skills/*/SKILL.md`, `<codex-home>/skills/.system/*/SKILL.md` and
-`~/.agents/skills/*/SKILL.md`. It reads one level deep, so a `SKILL.md` template
+The reader combines `codex plugin list --json` (with a bounded `5s` CLI
+timeout) with standalone skills in `<codex-home>/skills/*/SKILL.md`,
+`<codex-home>/skills/.system/*/SKILL.md`, `~/.agents/skills/*/SKILL.md`, and
+repo-local `.agents/skills/*/SKILL.md`. It reads one level deep, so a `SKILL.md` template
 inside a skill's assets is not reported as a skill. A plugin's skill directories
 come from `.codex-plugin/plugin.json`, with `.claude-plugin/plugin.json` as the
 fallback. It reads only the plugin
 version named by the native inventory, not whichever cached version sorts last.
 Disabled plugins are excluded. Locally available catalogue entries are kept as
 not installed. Native entries include `path` where readable, so this inventory
-also supplies the installed-only paths on Codex; the Claude-only shell scanner
-below is not needed there.
+also supplies the installed-only paths on Codex; the host-aware
+`find-installed-skills.sh` below also accepts `--host codex`.
 
 `coverage: standalone-only` and a stderr warning mean the native CLI could not
 be read. `coverage: partial-cli` means the CLI answered but wrote a warning to
@@ -51,6 +58,22 @@ classification), not only after a destination is already chosen. Discovering
 only installed skills mis-routes a learning to `personal-rule`/`project-rule`
 when an org skill already owns it, and proposes a `new-skill` that already
 exists somewhere in the org.
+
+## Antigravity hosts
+
+Run `uv run <skill-dir>/scripts/find-org-skills.py --host antigravity` (or rely
+on auto-detection from `ANTIGRAVITY_CONVERSATION_ID` /
+`ANTIGRAVITY_APP_DATA_DIR` when `T3CODE_THREAD_ID` is not set). The directory
+comes from the loaded `SKILL.md`; Antigravity does not provide
+`CLAUDE_SKILL_DIR`.
+
+The reader scans `~/.gemini/config/skills`,
+`~/.gemini/config/plugins/*/skills`, `~/.agents/skills`,
+`ANTIGRAVITY_APP_DATA_DIR/builtin/skills`, and `GEMINI_HOME`
+builtin/skills/plugins roots, plus repo-local `.agents/skills` and
+`.claude/skills` under the working directory. Entries include `path` where
+readable, so this inventory also supplies installed paths on Antigravity; the
+host-aware `find-installed-skills.sh` below also accepts `--host antigravity`.
 
 ## The complete catalogue (primary)
 
@@ -91,11 +114,13 @@ For installed skills' on-disk paths / git remotes (e.g. to prefer an existing
 worktree when patching):
 
 ```bash
-bash ${CLAUDE_SKILL_DIR}/scripts/find-installed-skills.sh
+bash ${CLAUDE_SKILL_DIR}/scripts/find-installed-skills.sh [--host auto|claude|codex|antigravity|t3] [--project <path>]
 ```
 
-returns `{name, path, description, repo_url}` for skills under
-`<project>/.claude/skills/`, `~/.claude/skills/`, and the plugin cache.
+auto-detects the host via `host_registry.py` (or uses the explicit `--host` and
+`--project <path>`) and returns `{name, path, description, repo_url}` for
+installed skills under the selected host's roots (on Claude Code:
+`<project>/.claude/skills/`, `~/.claude/skills/`, and the plugin cache).
 
 **Do not select an arbitrary cached copy for a content check.** The plugin cache keeps every
 version it has ever installed side by side, and this script emits one row per

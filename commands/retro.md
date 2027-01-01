@@ -50,6 +50,12 @@ dependencies. When standard error is merged into the pipe that feeds a parser
 (`2>&1`), use `2>/dev/null` instead, so that the notice stays out of the
 parser's input.
 
+On non-Claude hosts, resolve script paths from the loaded skill directory
+instead of `${CLAUDE_PLUGIN_ROOT}`. `detect-mechanical.py` auto-normalizes
+native Codex rollouts, Antigravity ACP logs, and T3 activity files, and
+auto-infers `--host` when omitted (skipping Claude-only signals unless
+`--host` or `--signals` is passed explicitly).
+
 `<session-id>.jsonl` is usually the right file but not always, and the newest
 JSONL under a slug is frequently another session's. Confirm the file contains a
 verbatim phrase from **this** conversation before analysing it — the selection
@@ -77,8 +83,10 @@ uv run ${CLAUDE_PLUGIN_ROOT}/skills/retro/scripts/collect-review-findings.py \
   --transcript-file <the transcript confirmed in Phase 1> --output-format json
 ```
 
-The subagents' transcripts beside it (`<session id>/subagents/agent-*.jsonl`)
-are read too; the `transcripts read:` line names how many. It reads native
+Subagent transcripts (`<session id>/subagents/agent-*.jsonl` on Claude Code,
+and sibling worker logs
+`<brain>/<child-uuid>/.system_generated/logs/transcript.jsonl` on Antigravity
+ACP hosts) are read too; the `transcripts read:` line names how many. It reads native
 PRs, MRs and linked issues, including `GH-N` in a GitHub PR's
 title or description, which GitHub itself links to issue N. Other short
 references in titles, branches and tool exchanges stay `UNRESOLVED REF` with
@@ -220,6 +228,11 @@ List every installed skill with its `description`:
 bash ${CLAUDE_PLUGIN_ROOT}/skills/retro/scripts/find-installed-skills.sh
 ```
 
+`find-installed-skills.sh` auto-detects the host via `host_registry.py` (or
+accepts `--host claude|codex|antigravity|t3` and `--project <path>`). On
+non-Claude hosts, `find-org-skills.py` (entries with `installed: true`)
+provides the equivalent installed inventory.
+
 Given what this session did, name the skills that should have triggered and
 were never invoked. A miss whose cause is weak or missing trigger words in the
 description is a `skill-update` to that description. Without a miss, the
@@ -315,7 +328,9 @@ that instead, say so in a deviation line (Phase 10):
 uv run ${CLAUDE_PLUGIN_ROOT}/skills/retro/scripts/find-org-skills.py
 ```
 
-Returns every skill in every configured marketplace — installed or not —
+`find-org-skills.py` auto-detects the host (`t3` under T3 Code, `codex`,
+`antigravity`, or `claude`). It returns every skill in every configured
+marketplace — installed or not —
 `{name, plugin, skill, description, description_source, catalogue_description,
 repo_url, marketplace, category, installed}` (offline, generic). For installed plugins
 `description` is the routing text from the skill's own `SKILL.md`, one entry
@@ -354,8 +369,10 @@ file, or a rule removed. Read three surfaces:
   push: name the local or CI check that would have found it first. A platform
   or target that the release builds and no pull-request job tests is such a
   gap.
-- **Steering files that load in every turn** (the global rules file, the
-  repository's `AGENTS.md` or `CLAUDE.md`): a rule that a hook already
+- **Steering files that load in every turn** (repo `AGENTS.md`, `CLAUDE.md`,
+  and the `GEMINI.md` pointer per ADR-013; global `~/.claude/CLAUDE.md`,
+  `~/.codex/AGENTS.md`, `~/.agents/AGENTS.md`, `~/.gemini/GEMINI.md`, and
+  `~/.config/opencode/AGENTS.md`): a rule that a hook already
   enforces, a statement the session found wrong, a value copied from a config
   file, or a repository with no entry file that points to the procedure the
   session needed. Their size costs context in every turn of every session:
@@ -452,8 +469,10 @@ For **skill-update** proposals, also include a **Skill instruction delta**:
   `${CLAUDE_PLUGIN_ROOT}/skills/retro/references/classification-heuristic.md` → "Instruction pruning").
 - **Why bounded:** what the edit does *not* touch.
 
-For an edit to a steering file that loads in every turn (the repository's root
-`AGENTS.md` or `CLAUDE.md`, `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`),
+For an edit to a steering file that loads in every turn (repo `AGENTS.md`,
+`CLAUDE.md`, or the `GEMINI.md` pointer per ADR-013; global
+`~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.agents/AGENTS.md`,
+`~/.gemini/GEMINI.md`, or `~/.config/opencode/AGENTS.md`),
 write the whole proposed file to a scratch path and state the current size and
 the delta from
 `uv run ${CLAUDE_PLUGIN_ROOT}/skills/retro/scripts/steering-size.py --repo <repo> --proposed <file>=<scratch file>`.

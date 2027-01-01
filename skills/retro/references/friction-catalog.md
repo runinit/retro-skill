@@ -68,8 +68,10 @@ Fast, deterministic, regex/count-based, with Bash syntax parsing for A20 polling
 
 The pre-pass reads the message envelope of any host, but some signals assume
 what Claude Code records. On a transcript from another host (Codex, opencode,
-Antigravity, T3 Code activity, Pi, Muse) pass `--host <id>` and the review runs
-the non-Claude set:
+Antigravity, T3 Code activity, Pi, Muse), `detect-mechanical.py` auto-infers
+`--host` from auto-detected native transcripts and embedded
+`retro_metrics.provenance.runtime` when `--host` is omitted (`--host <id>`
+and `--signals` still override), running the non-Claude set:
 
 ```
 A1,A2,A3,A4,A6,A7,A8,A9,A12,A13,A14,A15,A16,A17,A19,A20
@@ -108,7 +110,7 @@ Requires conversational context understanding. The LLM reads pre-pass output + r
 | B12 | Assumption without asking | Assistant made an assumption later refuted; should have used spec-driven-development |
 | B13 | Context re-discovery | Assistant re-explored repo structure already documented in AGENTS.md |
 | B14 | Doc drift | Assistant used outdated API/library version when context7 would have helped |
-| B15 | Skill trigger-coverage gap | A **systematic** pass (not opportunistic): load *every* installed skill's `description` via `${CLAUDE_SKILL_DIR}/scripts/find-installed-skills.sh`, then judge — given what this session actually did — which skills *should* have triggered but were never invoked. Each miss whose root cause is weak/missing trigger words → `skill-update` to that skill's `description`. (B2/B4 are the opportunistic, single-skill version; B15 is the exhaustive sweep across the whole inventory. See the trigger-coverage step in `SKILL.md`.) |
+| B15 | Skill trigger-coverage gap | A **systematic** pass (not opportunistic): load *every* installed skill's `description` via the host-aware `find-installed-skills.sh` (or `find-org-skills.py` entries with `installed: true`), then judge — given what this session actually did — which skills *should* have triggered but were never invoked. Each miss whose root cause is weak/missing trigger words → `skill-update` to that skill's `description`. (B2/B4 are the opportunistic, single-skill version; B15 is the exhaustive sweep across the whole inventory. See the trigger-coverage step in `SKILL.md`.) |
 | B22 | Missed situational check | A warning sign was visible at the time — an observation contradicting the working explanation, a failure class returning after its fix, special handling spreading across layers, exceptions piling up, or a large rebuild started from one isolated case — and the check it called for did not run. Details: [below](#missed-situational-check-b22) |
 | B23 | Skill over-specification | A loaded skill or rule prescribed a procedure out of proportion to the work it governed — a multi-agent review for a one-line diff, a full checklist for a typo — and following it cost time, tokens or quality, or the user had to tell the agent to skip it. The finding names the instruction text and the cost it caused in this session. Not B23: the step guarded a risk that was present in this session (read the instruction's purpose first); guidance that was missing (B3); a tool-call ratio alone (A4); a style or verbosity mismatch that no instruction prescribed (B1). → `skill-update` that narrows the instruction's trigger condition or removes it, through *Instruction pruning* in `classification-heuristic.md`; for a rule, the `personal-rule` or `project-rule` file it lives in |
 | B24 | Brief gap | A subagent started from a brief that lacked something the caller held: a path, a constraint, a stop condition, the result format, the scope it may not touch. Read it from the subagent's transcript (`<session id>/subagents/agent-*.jsonl`, a Workflow's agents in `subagents/workflows/wf_*/agent-*.jsonl`; under T3 Code the child thread, with the brief in its `subagent` event's `prompt`): clarifying turns, a search for a file the caller already knew, missing-file errors, work outside the scope, a report that contradicts the brief. File B24, not B13, for the subagent's search when the caller held the fact; B13 is for the main loop re-exploring documented structure. A skill's brief template that lacks a field is B24, not B3. Not B24: the brief was complete and the subagent erred anyway (judge that under its own signal); a finished agent cannot be asked, so do not report its opinion. No subagent transcript (a Codex or opencode session read outside T3, a T3 child thread without activity, a missing file): one report line `B24 not assessable: <agent> — <missing transcript>`, never "no brief gap". → whatever wrote the brief: `skill-update` to the skill or workflow script that templates it, `personal-rule` for briefs written by hand; a `project-rule` for a repository fact every brief needs comes in addition to the template fix, never instead of it |
@@ -286,12 +288,15 @@ uv run "${CLAUDE_SKILL_DIR}/scripts/collect-review-findings.py" \
 its header; it reads each command's structure — quoted text, heredocs,
 `$(…)`, loops — from the parse tree.
 
-The session is more than `--transcript-file`: every subagent keeps its own
-transcript at `<session id>/subagents/agent-<agent id>.jsonl` beside
-`<session id>.jsonl` (a Workflow's agents one level deeper, in
-`subagents/workflows/wf_*/`), and the collector and `derive-session-scope.py`
-read each of them with the main one; a symlinked `--transcript-file` is
-resolved first. Only a session file named by its UUID has subagents: a converted transcript
+The session is more than `--transcript-file`: every Claude Code subagent
+keeps its own transcript at `<session id>/subagents/agent-<agent id>.jsonl`
+beside `<session id>.jsonl` (a Workflow's agents one level deeper, in
+`subagents/workflows/wf_*/`), and on Antigravity ACP hosts sibling worker logs
+referenced by `swarm` and `invoke_subagent` results live under
+`<brain>/<child-uuid>/.system_generated/logs/transcript.jsonl`. The collector
+and `derive-session-scope.py` read each of them with the main one; a symlinked
+`--transcript-file` is resolved first. For Claude Code, only a session file
+named by its UUID has subagents: a converted transcript
 (a `mktemp` file such as `retro-codex.XXXXXX.jsonl`) is read alone. A T3 thread
 keeps its children as threads of their own: `derive-session-scope.py` and the
 collector name them in `child_threads_not_read` (and the collector is not

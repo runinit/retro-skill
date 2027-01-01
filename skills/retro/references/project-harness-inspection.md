@@ -56,11 +56,13 @@ this session, not a checklist to fill in.
 
 ## Size of the steering files
 
-The files that load in every turn are the repository's root `AGENTS.md` and
-`CLAUDE.md` (an `@AGENTS.md` import in `CLAUDE.md` loads `AGENTS.md` for
-Claude Code too, and so does a missing `CLAUDE.md`), `~/.claude/CLAUDE.md`
-and `~/.codex/AGENTS.md`. State their size
-in this phase, and whenever a proposal edits one of them:
+`steering-size.py` measures three repository-root files (`AGENTS.md`,
+`CLAUDE.md` — where an `@AGENTS.md` import or missing `CLAUDE.md` loads
+`AGENTS.md` for Claude Code too — and the `GEMINI.md` pointer per ADR-013) and
+five global host steering files (`~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`,
+`~/.agents/AGENTS.md`, `~/.gemini/GEMINI.md`, and
+`~/.config/opencode/AGENTS.md`). State their size in this phase, and whenever
+a proposal edits one of them:
 
 ```bash
 uv run ${CLAUDE_SKILL_DIR}/scripts/steering-size.py --repo <repo> [--proposed <file>=<whole proposed file>]

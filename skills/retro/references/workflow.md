@@ -293,8 +293,9 @@ uv run "${CLAUDE_SKILL_DIR}/scripts/detect-mechanical.py" \
 The detector reports `coverage.status` as `supported`, `empty`, or `unsupported`.
 `unsupported` exits 2, writes the reason to standard error, and sets
 `findings_total` to `null`: no analysis ran, so this is not a clean assessment.
-Native Codex `response_item` envelopes need a transcript adapter before the
-pre-pass. `supported` recognizes the message envelope; it does not promise that
+Native Codex `response_item` envelopes are auto-normalized via
+`codex-transcript.py` (or converted explicitly with `--match` to confirm by
+content). `supported` recognizes the message envelope; it does not promise that
 all content blocks or pending tool results were measured. A call made from a
 Code Mode script (the REPL tool) is read from `toolUseResult`, for shell commands
 and for tools that store a string there; its output never counts as A3. Results
@@ -357,13 +358,16 @@ remedies differ and one message for both sends you fixing the wrong one.
 
 ### Antigravity ACP transcript
 
-Antigravity ACP hosts write step-indexed records (`USER_INPUT`, `PLANNER_RESPONSE`, `GENERIC`, `CHECKPOINT`, `SYSTEM_MESSAGE`) under `<brain>/<session-id>/.system_generated/logs/transcript.jsonl` (with overflow fields in sibling `transcript_full.jsonl`). `detect-mechanical.py`, `collect-review-findings.py` (via `derive-session-scope.py`, which also discovers sibling worker transcripts referenced by `swarm` and `invoke_subagent` results), and `collect-session-metrics.py` auto-detect Antigravity ACP files and normalize them via `scripts/antigravity-transcript.py`; `--transcript-file <transcript.jsonl>` works directly, and `uv run "${CLAUDE_SKILL_DIR}/scripts/antigravity-transcript.py" --transcript-file <transcript.jsonl> [--match "<token>"]` emits the normalized Claude-shaped JSONL explicitly.
+Antigravity ACP hosts write step-indexed records (`USER_INPUT`, `PLANNER_RESPONSE`, `GENERIC`, `CHECKPOINT`, `SYSTEM_MESSAGE`) under `<brain>/<session-id>/.system_generated/logs/transcript.jsonl` (with overflow fields in sibling `transcript_full.jsonl`). `detect-mechanical.py`, `collect-review-findings.py` (via `derive-session-scope.py`, which also discovers sibling worker transcripts referenced by `swarm` and `invoke_subagent` results), and `collect-session-metrics.py` auto-detect Antigravity ACP files and normalize them via `scripts/antigravity-transcript.py`, and `detect-mechanical.py` auto-infers `--host antigravity` when `--host` is omitted; `--transcript-file <transcript.jsonl>` works directly, and `uv run "${CLAUDE_SKILL_DIR}/scripts/antigravity-transcript.py" --transcript-file <transcript.jsonl> [--match "<token>"]` emits the normalized Claude-shaped JSONL explicitly.
 
 ### Codex rollout
 
 Codex CLI stores rollouts under `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`.
-Select the file by a phrase the human typed in this session, then convert it
-before either transcript pre-pass. The adapter checks that `--match` occurs in
+`detect-mechanical.py`, `derive-session-scope.py`, and
+`collect-review-findings.py` auto-normalize native Codex rollouts directly (and
+`detect-mechanical.py` auto-infers `--host codex` when `--host` is omitted).
+`codex-transcript.py --match "$TOKEN"` remains the content-verified selection
+and explicit conversion command: it checks that `--match` occurs in
 a human user message, not merely in a tool result or in text Codex injected
 (`<environment_context>`, `AGENTS.md` instructions), and refuses a subagent
 rollout, whose user messages repeat the main session's:
@@ -458,7 +462,9 @@ prompt exits 2); use `--native-refs` — or, when that id points only at the
 post-compaction file, search the provider's native transcript directory by a
 verbatim user token — to recover the earlier segment, and name both sources.
 
-The database is opened `mode=ro`. `--host t3` runs the non-Claude set of
+The database is opened `mode=ro`. `detect-mechanical.py` auto-infers
+`--host t3` from T3 rows or converted T3 transcripts (explicit `--host t3` is
+still supported), running the non-Claude set of
 `friction-catalog.md` § Source-host coverage (`host_registry.py`), since T3
 records no Claude tool vocabulary, and the report names the skipped signals. A
 Claude Code thread inside T3 also has its native JSONL: read it
@@ -495,8 +501,9 @@ uv run "${CLAUDE_SKILL_DIR}/scripts/collect-review-findings.py" --transcript-fil
 1. Mechanical pre-pass (Schicht A)
 1b. Native reviews plus supplied tracker feedback (collect-review-findings.py);
     delegate contextual reference resolution per feedback-contract.md.
-    Subagent transcripts (<session id>/subagents/agent-*.jsonl) are read
-    with the main one.
+    Subagent transcripts (<session id>/subagents/agent-*.jsonl on Claude Code,
+    <brain>/<child-uuid>/.system_generated/logs/transcript.jsonl on
+    Antigravity ACP hosts) are read with the main one.
     PRs/MRs a script opened (a fleet driver's opened.jsonl) are not in the
     transcript: add them with --pr-list <file> (origin "listed")
 2. LLM enrichment (Schicht B)

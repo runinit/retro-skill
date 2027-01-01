@@ -75,7 +75,7 @@ The `native_id` of each driver names its file:
 | Host | Source | How |
 |---|---|---|
 | Claude Code | Native Claude Code transcript | the session JSONL under `~/.claude/projects/<slug>/` |
-| Codex | Native Codex rollout | `codex-transcript.py --transcript-file <rollout> --match <token>` |
+| Codex | Native Codex rollout | `codex-transcript.py --transcript-file <rollout> --match <token>` (explicit content-verified conversion; `detect-mechanical.py` and `collect-review-findings.py` also auto-normalize native rollouts directly) |
 | opencode | Native opencode session | `opencode-transcript.py --match <token> --session <id>` |
 | Antigravity | Native Antigravity ACP log | `antigravity-transcript.py --transcript-file <transcript.jsonl> --match <token>` |
 | Pi, Muse | none yet | not reviewable outside T3 Code; say so instead of guessing |
@@ -108,7 +108,10 @@ A1,A2,A3,A4,A6,A7,A8,A9,A12,A13,A14,A15,A16,A17,A19,A20
 ```
 
 and names the skipped signals in the report; a Claude Code transcript runs the
-full set. `--signals` still overrides `--host` for a targeted review. On a
+full set. When `--host` is omitted, `detect-mechanical.py` auto-infers it from
+auto-detected non-Claude native transcripts or embedded
+`retro_metrics.provenance.runtime`; explicit `--host "$HOST"` and `--signals`
+still override for a targeted review. On a
 repeat review in one session, add `--scan-since <time of the
 previous review>` to both scripts.
 
@@ -132,7 +135,8 @@ signal counts it.
 
 Then continue with the LLM phases: read the pre-pass JSON before scanning the
 transcript yourself (Phase 2 of `commands/retro.md`), discover skills
-(`find-org-skills.py`, which selects the T3 host by `T3CODE_THREAD_ID`), and
+(`find-org-skills.py`, which auto-detects the host via `host_registry.py`: `t3`
+under `T3CODE_THREAD_ID`, `codex`, `antigravity`, or `claude`), and
 classify each finding with `classification-heuristic.md` into the seven
 destinations (Phase 5).
 

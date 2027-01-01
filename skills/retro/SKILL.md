@@ -15,11 +15,14 @@ allowed-tools: Bash(bash ${CLAUDE_SKILL_DIR}/scripts/*) Bash(${CLAUDE_SKILL_DIR}
 # Retro — LLM-driven Session Retrospection
 
 `${CLAUDE_SKILL_DIR}` and `${CLAUDE_PLUGIN_ROOT}` are Claude Code variables. On
-any other host (Codex, T3 Code, Antigravity, OpenCode, Pi, Muse) resolve script
-paths from this loaded skill directory instead. On Codex, also use the
-native discovery reader (`find-org-skills.py --host codex`), not Claude cache
-paths; under T3 Code, `find-org-skills.py` selects the T3 host by
-`T3CODE_THREAD_ID`. Host selection and coverage limits: `references/skill-discovery.md`.
+any other host (Codex, Antigravity, OpenCode, T3 Code, Pi, Muse) resolve script
+paths from this loaded skill directory instead. Across all hosts,
+`find-org-skills.py` auto-detects the host via `host_registry.py`
+(`T3CODE_THREAD_ID` → `t3`, so Codex-in-T3 and Antigravity-in-T3 share the same
+union catalogue; `CODEX_THREAD_ID` → `codex`; `ANTIGRAVITY_CONVERSATION_ID` /
+`ANTIGRAVITY_APP_DATA_DIR` → `antigravity`; else `claude`), and
+`find-installed-skills.sh` is host-aware too. Host selection and coverage
+limits: `references/skill-discovery.md`.
 
 Improve accepted task completion at the required quality within economically
 feasible time and cost, across models, knowledge, tools and environment. One
@@ -74,8 +77,15 @@ decisions. Process critique grants no new authority.
    `python3` can be an older interpreter (macOS ships 3.9). It requires `--transcript-file`, and the
    transcript is located **by content** — a token from this session — never by
    mtime: several sessions share one project slug, so the newest JSONL is
-   regularly somebody else's. Codex rollout JSONL must first be converted with
-   `scripts/codex-transcript.py`; on Windows set `PYTHONUTF8=1` before
+   regularly somebody else's. `detect-mechanical.py` and
+   `collect-review-findings.py` auto-normalize native Codex rollouts,
+   Antigravity ACP logs, and T3 activity files directly (while
+   `codex-transcript.py --match`, `opencode-transcript.py --match`,
+   `antigravity-transcript.py --match`, and `t3code-transcript.py --match`
+   confirm by content and convert explicitly); when `--host` is omitted,
+   `detect-mechanical.py` auto-infers it from auto-detected rows or embedded
+   `retro_metrics.provenance.runtime` (`--host` and `--signals` still
+   override). On Windows set `PYTHONUTF8=1` before
    `uv run`. Invocation and adapter limits are in `references/workflow.md`.
    Its JSON holds `coverage.status`, `findings_total` and `findings[]`, each
    with `signal` and `name` and further fields per signal (field list:
@@ -84,8 +94,10 @@ decisions. Process critique grants no new authority.
    same transcript (its header also declares the tree-sitter parser; plain
    `python3` stops with a message): review threads, bot reviews,
    and comments on the session's PRs/MRs, their linked issues, plus normalized tracker feedback supplied via
-   `--feedback-file` (input for B18–B20, D4, D6). The subagents' transcripts
-   (`<session id>/subagents/agent-*.jsonl`) are read with it; `transcripts`
+   `--feedback-file` (input for B18–B20, D4, D6). Subagent transcripts
+   (`<session id>/subagents/agent-*.jsonl` on Claude Code, and sibling worker
+   logs `<brain>/<child-uuid>/.system_generated/logs/transcript.jsonl` on
+   Antigravity ACP hosts) are read with it; `transcripts`
    in the output lists every file read. PRs a script opened (a
    fleet driver's `opened.jsonl`) are not in the transcript: pass that file
    with `--pr-list`. Resolve relevant opaque
@@ -104,7 +116,7 @@ decisions. Process critique grants no new authority.
    leads at the original and use the evidence to keep, revise or retire the
    earlier approach. Follow `references/prior-attempts.md`. Other cross-session
    enrichment is optional (`scripts/scan-cross-session.py`).
-4. Discover skills — always run `${CLAUDE_SKILL_DIR}/scripts/find-org-skills.py` (not after a fast exit), also when the owning skill seems obvious (opening it by path is a skip that needs a deviation line) — and the repo's harness (`project-harness-inspection.md`). When the session changed files in a repository or a decision will be written there, run `uv run ${CLAUDE_SKILL_DIR}/scripts/check-decision-records.py --repo <repo>` with each changed path, relative to the repository root, as `--changed-file` (E1, E7, E8 in `friction-catalog.md`). For each B21 candidate, search the team's records and state what was searched (`documentation-lookup.md`): not searched is unknown, never absent.
+4. Discover skills — always run `${CLAUDE_SKILL_DIR}/scripts/find-org-skills.py` (host-aware; not after a fast exit), also when the owning skill seems obvious (opening it by path is a skip that needs a deviation line) — and the repo's harness (`project-harness-inspection.md`), measuring the repo's `AGENTS.md`/`CLAUDE.md`/`GEMINI.md` and global host steering files with `steering-size.py`. When the session changed files in a repository or a decision will be written there, run `uv run ${CLAUDE_SKILL_DIR}/scripts/check-decision-records.py --repo <repo>` with each changed path, relative to the repository root, as `--changed-file` (E1, E7, E8 in `friction-catalog.md`). For each B21 candidate, search the team's records and state what was searched (`documentation-lookup.md`): not searched is unknown, never absent.
 5. Classify (`classification-heuristic.md`) — authority and rule purpose before
    enforcement and reach; consider simplification, tools or environment changes;
    never project-local memory. A rule, document or gate that existed does not
@@ -129,9 +141,11 @@ decisions. Process critique grants no new authority.
     in one word: `complete`, `noted` or `propose` (`references/workflow.md`
     § Closing question).
 11. Self-check — the retro's own scripts, phases and reading of the invocation:
-    `detect-mechanical.py --since-command retro`, three closed questions, a
-    finding only with evidence, at most two `skill-update`s against retro-skill,
-    otherwise one "nothing found" line. See `references/workflow.md` § Phase 11.
+    `detect-mechanical.py --since-command retro` (matches `/retro` and `$retro`
+    across hosts and preserves inferred host signal gating), three closed
+    questions, a finding only with evidence, at most two `skill-update`s
+    against retro-skill, otherwise one "nothing found" line. See
+    `references/workflow.md` § Phase 11.
 
 When a material outcome or cost claim needs host data, use
 `scripts/collect-session-metrics.py`; for evidence-backed later opportunities,
