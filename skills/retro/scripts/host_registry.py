@@ -22,6 +22,7 @@ result on a skipped signal is not a clean result.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from typing import Any
 
 #: Host ids, in the order the docs list them.
 HOSTS = (
@@ -79,6 +80,19 @@ NATIVE_READERS = {
     "pi": None,
     "muse": None,
 }
+
+
+#: Runtime labels emitted by adapters that differ from canonical host ids.
+RUNTIME_ALIASES = {"t3code": "t3"}
+
+
+def host_from_runtime(runtime: Any) -> str | None:
+    """Map a provenance runtime label to a known host id, or None."""
+    if not isinstance(runtime, str):
+        return None
+    normalized = runtime.strip().lower()
+    mapped = RUNTIME_ALIASES.get(normalized, normalized)
+    return mapped if mapped in HOSTS else None
 
 
 def signals_for(host: str | None, available: tuple[str, ...]) -> tuple[str, ...]:

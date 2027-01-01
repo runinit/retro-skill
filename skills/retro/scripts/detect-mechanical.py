@@ -81,7 +81,7 @@ except ImportError:  # pragma: no cover - depends on how the script is started
 
 # The tests load this script by path, so its directory is not on sys.path there.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from sibling_loader import load_sibling
+from sibling_loader import AdapterRefusal, load_sibling, normalize_native_rows
 
 
 def _load_sibling(filename: str):
@@ -389,24 +389,13 @@ def load_jsonl(path: Path) -> list[dict[str, Any]]:
             if _is_request_log(ev):
                 ev = {}
             events.append(fill_nested_result(ev))
-    antigravity, t3code, codex = (
-        _antigravity_adapter(),
-        _t3code_adapter(),
-        _codex_adapter(),
-    )
-    for name, recognises, adapter in (
-        ("antigravity-transcript.py", antigravity.is_antigravity_rows, antigravity),
-        ("t3code-transcript.py", t3code.is_t3_rows, t3code),
-        ("codex-transcript.py", codex.is_codex_rows, codex),
-    ):
-        if not recognises(events):
-            continue
-        try:
-            converted = adapter.normalize_events(events, source_path=path)
-        except ValueError as error:
-            # The adapter recognised its rows and refused them: report that,
-            # never an empty analysis that reads as a clean session.
-            return [{"type": ADAPTER_REFUSAL, "reason": f"{name}: {error}"}]
+    try:
+        converted = normalize_native_rows(__file__, events, source_path=path)
+    except AdapterRefusal as err:
+        # The adapter recognised its rows and refused them: report that,
+        # never an empty analysis that reads as a clean session.
+        return [{"type": ADAPTER_REFUSAL, "reason": f"{err.adapter}: {err.detail}"}]
+    if converted is not None:
         return [fill_nested_result(ev) for ev in converted]
     return events
 
@@ -756,30 +745,9 @@ CURSOR_FILE_TOOLS = ("Read", "Edit", "Write")
 
 
 @functools.cache
-def _antigravity_adapter():
-    """antigravity-transcript.py, loaded once for Antigravity ACP transcripts."""
-    return _load_sibling("antigravity-transcript.py")
-
-
-@functools.cache
 def _opencode_adapter():
     """opencode-transcript.py, loaded once and only for a Cursor patch."""
     return _load_sibling("opencode-transcript.py")
-
-
-@functools.cache
-def _t3code_adapter():
-    """t3code-transcript.py, loaded once for T3 Code activity rows."""
-    return _load_sibling("t3code-transcript.py")
-
-
-@functools.cache
-def _codex_adapter():
-    """codex-transcript.py, loaded once for native Codex rollout rows."""
-    return _load_sibling("codex-transcript.py")
-
-
-RUNTIME_ALIASES = {"t3code": "t3"}
 
 
 def infer_host(events: list[dict[str, Any]]) -> str | None:
@@ -794,13 +762,9 @@ def infer_host(events: list[dict[str, Any]]) -> str | None:
         provenance = metrics.get("provenance")
         if not isinstance(provenance, dict):
             continue
-        runtime = provenance.get("runtime")
-        if not isinstance(runtime, str):
-            continue
-        normalized = runtime.strip().lower()
-        mapped = RUNTIME_ALIASES.get(normalized, normalized)
-        if mapped in HOSTS:
-            found.add(mapped)
+        host = _hosts.host_from_runtime(provenance.get("runtime"))
+        if host is not None:
+            found.add(host)
     if not found:
         return None
     if len(found) == 1:

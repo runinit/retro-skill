@@ -182,6 +182,21 @@ class HostRegistry(unittest.TestCase):
             if reader is not None:
                 self.assertTrue((scripts / reader).is_file(), f"{host}: {reader}")
 
+    def test_host_from_runtime(self):
+        cases = (
+            ("codex", "codex"),
+            ("t3code", "t3"),
+            (" T3CODE ", "t3"),
+            ("antigravity", "antigravity"),
+            ("opencode", "opencode"),
+            ("unknown", None),
+            (None, None),
+            (123, None),
+        )
+        for runtime, expected in cases:
+            with self.subTest(runtime=runtime):
+                self.assertEqual(host_registry.host_from_runtime(runtime), expected)
+
 
 class DestinationDocs(unittest.TestCase):
     """GEMINI.md is documented as a pointer, and AGENTS.md stays the store."""

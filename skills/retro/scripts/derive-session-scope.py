@@ -66,7 +66,7 @@ from urllib.parse import unquote as unquote_url
 
 # The tests load this script by path, so its directory is not on sys.path there.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from sibling_loader import load_sibling
+from sibling_loader import AdapterRefusal, load_sibling, normalize_native_rows
 
 
 def _load_sibling(filename: str):
@@ -463,22 +463,15 @@ def iter_events(path: Path):
             if _is_request_log(event):
                 continue
             raw_events.append(event)
-    antigravity = _load_sibling("antigravity-transcript.py")
-    t3code = _load_sibling("t3code-transcript.py")
-    codex = _load_sibling("codex-transcript.py")
-    for name, recognises, adapter in (
-        ("antigravity-transcript.py", antigravity.is_antigravity_rows, antigravity),
-        ("t3code-transcript.py", t3code.is_t3_rows, t3code),
-        ("codex-transcript.py", codex.is_codex_rows, codex),
-    ):
-        if not recognises(raw_events):
-            continue
-        try:
-            converted = adapter.normalize_events(raw_events, source_path=resolved)
-        except ValueError as error:
-            # Refused rows hold no scope to report; an empty scope would read
-            # as a session that touched nothing.
-            raise ValueError(f"{name} refused {resolved.name}: {error}") from error
+    try:
+        converted = normalize_native_rows(__file__, raw_events, source_path=resolved)
+    except AdapterRefusal as err:
+        # Refused rows hold no scope to report; an empty scope would read
+        # as a session that touched nothing.
+        raise ValueError(
+            f"{err.adapter} refused {resolved.name}: {err.detail}"
+        ) from err
+    if converted is not None:
         for event in converted:
             yield fill_nested_result(event)
         return
